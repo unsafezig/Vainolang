@@ -89,6 +89,9 @@ before "fixing" one.
   keep `vainolang-pinned/` + LLVM/zlib/zstd sources, drop ladder
   intermediates after evidence lands in the ledger.
 
+- Before large LLVM or compiler builds, check available disk space.
+- If available space is insufficient or uncertain, stop and report
+  the situation before starting the build.
 
 ### Build Artifact and Disk Hygiene
 
