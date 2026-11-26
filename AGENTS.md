@@ -89,6 +89,45 @@ before "fixing" one.
   keep `vainolang-pinned/` + LLVM/zlib/zstd sources, drop ladder
   intermediates after evidence lands in the ledger.
 
+
+### Build Artifact and Disk Hygiene
+
+- Preserve the existing build pipeline, build commands, directory
+  structure, and toolchain configuration. Do not restructure or
+  reconfigure builds solely for disk-space optimization.
+- Before starting a new build cycle, inspect existing build
+  directories, caches, and intermediate artifacts.
+- Keep only one active build directory per build configuration
+  unless parallel builds are explicitly required.
+- After a build and its required validation have completed:
+  - Preserve the final compiler prefix and required installed tools.
+  - Preserve source repositories and pinned dependencies.
+  - Preserve logs, test results, and evidence required for debugging,
+    regression analysis, or the sync ledger.
+  - Remove obsolete build outputs, temporary files, and superseded
+    intermediate artifacts.
+- Never delete an active build directory or artifacts needed by a
+  running build, test, or validation process.
+- Never delete source repositories, pinned toolchains, dependency
+  sources, uncommitted user work, or untracked files whose purpose
+  is uncertain.
+- Compiler caches must remain isolated per compiler version/build.
+  Never share cache directories between different compilers.
+- When compiler-side changes invalidate test caches, remove the
+  relevant caches only after the required validation evidence has
+  been captured.
+- Before deleting artifacts, identify the exact paths and verify
+  that they are disposable. If ownership or purpose is uncertain,
+  preserve them and ask before deletion.
+- Do not use broad or unrestricted recursive deletion commands.
+  Cleanup must target known build and cache directories only.
+- At the end of each build cycle, report:
+  - What was built and validated.
+  - What was cleaned up.
+  - Approximate disk space reclaimed, when measurable.
+  - Remaining significant build directories and caches.
+
+
 ## 6. Core principle
 
 Compatibility is transitional; independence is the goal. Do not hide the
