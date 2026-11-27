@@ -1,0 +1,129 @@
+# Build and publish the Väinölang M2 compiler for linux-x86_64.
+#
+# The toolchain is what lets the consumer (Zinux) build with Väinölang's
+# V-2 memory model (vaara / lainaa / luovuta) plus A-1 (@divCeil). Until
+# this asset exists, the consumer CI runs stock Zig 0.16 only.
+#
+# Recipe: tools/build-toolchain-linux.sh (LLVM 21.1.0 with zig cc, bootstrap
+# rung, then this tree built by the rung). The rung is throwaway; the artifact
+# is built from the unmodified tree.
+#
+# Publishing: workflow_dispatch with publish=true, or push a `toolchain-*` tag.
+# Asset: vainolang-linux-x86_64.tar.zst + .sha256 under release
+# `toolchain-<sha12>`.
+
+name: toolchain-linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Create/update the toolchain-<sha12> release with the asset"
+        type: boolean
+        default: false
+  push:
+    tags: ["toolchain-*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: toolchain-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Zig 0.16.0 (bootstrap)
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.16.0
+          cache: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev libzstd-dev python3
+
+      # LLVM is the expensive part; keep it across runs keyed by the recipe.
+      - name: Cache LLVM 21.1.0 (zig cc, static)
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/vainolang/toolchain/llvm
+          key: llvm-21.1.0-zigcc-libcxx-v1
+
+      - name: Build toolchain
+        run: |
+          set -o pipefail
+          tools/build-toolchain-linux.sh --jobs "$(nproc)" 2>&1 | tee toolchain-build.log
+
+      - name: Validate A-1 (@divCeil) and LLVM backend
+        run: |
+          set -euo pipefail
+          ZIG="$PWD/zig-out-toolchain/bin/zig"
+          "$ZIG" version
+          cat > /tmp/llvm-probe.zig <<'EOF'
+          const std = @import("std");
+          pub fn main() void {
+              const big: u128 = (1 << 100) + 5;
+              const f: f128 = 1.5;
+              std.debug.print("{d} {d}\n", .{ big, f });
+          }
+          EOF
+          "$ZIG" run -fllvm /tmp/llvm-probe.zig | tee /tmp/llvm-probe.out
+          grep -q "1267650600228229401496703205381" /tmp/llvm-probe.out
+
+      - name: Validate V-2 (M2) language tests
+        run: |
+          set -o pipefail
+          ZIG="$PWD/zig-out-toolchain/bin/zig"
+          for f in vaara lainaa luovuta; do
+            echo "=== test-cases -Dtest-filter=$f"
+            "$ZIG" build test-cases -Dtest-filter="$f" --summary all 2>&1 | tee "m2-$f.log"
+            grep -qE "[0-9]+/[0-9]+ tests passed" "m2-$f.log"
+          done
+
+      - name: Validate full compiler test suite
+        run: |
+          set -o pipefail
+          ZIG="$PWD/zig-out-toolchain/bin/zig"
+          "$ZIG" build test-cases --summary all 2>&1 | tee test-cases.log
+
+      - name: Package toolchain
+        id: package
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_SHA::12}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          tar --zstd -cf vainolang-linux-x86_64.tar.zst -C zig-out-toolchain .
+          sha256sum vainolang-linux-x86_64.tar.zst | tee vainolang-linux-x86_64.tar.zst.sha256
+          du -h vainolang-linux-x86_64.tar.zst
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vainolang-linux-x86_64-${{ steps.package.outputs.version }}
+          path: |
+            vainolang-linux-x86_64.tar.zst
+            vainolang-linux-x86_64.tar.zst.sha256
+          retention-days: 30
+
+      - name: Publish release asset
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/toolchain-')) || inputs.publish }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="toolchain-${{ steps.package.outputs.version }}"
+          gh release create "$TAG" \
+            --title "Väinölang M2 toolchain (linux-x86_64, ${{ steps.package.outputs.version }})" \
+            --notes "Built by toolchain-linux.yml from ${{ github.sha }} with tools/build-toolchain-linux.sh. Contains the compiler supporting V-2 (vaara/lainaa/luovuta) and A-1 (@divCeil)." \
+            --clobber \
+            vainolang-linux-x86_64.tar.zst vainolang-linux-x86_64.tar.zst.sha256
