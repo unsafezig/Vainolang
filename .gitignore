@@ -11,6 +11,8 @@
 
 .zig-cache/
 zig-out/
+/.zig-cache-toolchain/
+zig-out-toolchain/
 /release/
 /debug/
 /build/
