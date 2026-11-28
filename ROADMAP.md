@@ -490,7 +490,11 @@ the language memory model instead of running two authorities.
 
 - Publish the HEAD stage3 (`0.16.0-dev.48+93fc6d4ea`, built with the
   stage3-A host, full `test-cases` green): binary + sha256 +
-  provenance (recipe, LLVM prefix, evidence pointer).
+  provenance (recipe, LLVM prefix, evidence pointer). DONE 2026-11-28
+  as the P1a-enforcing `stage3-p1` prefix: GitHub release
+  `stage3-p1-0.16.0-dev.48-93fc6d4ea` in `unsafezig/Vainolang`
+  (prerelease; tarball sha256 recorded in Zinux `docs/VAINOLANG_PIN.md`;
+  repo currently private, fetch needs a token).
 - Wire it into the branch dual-toolchain matrix (stock 0.16 vs pinned
   Väinölang) for `exp/p1a-consumer` CI.
 - Done when: branch CI runs both toolchains reproducibly from the pin.
