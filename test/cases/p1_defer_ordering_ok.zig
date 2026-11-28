@@ -8,7 +8,11 @@ fn use(p: *const u8) void {
     g = p.*;
 }
 
-export fn f() !void {
+fn fail() !void {
+    return error.Foo;
+}
+
+fn h() !void {
     var buf: u8 = 7;
     defer release(&buf);
     const r = lainaa buf;
@@ -16,8 +20,8 @@ export fn f() !void {
     try fail();
 }
 
-fn fail() !void {
-    return error.Foo;
+export fn f() void {
+    h() catch {};
 }
 
 // compile

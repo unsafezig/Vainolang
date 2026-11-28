@@ -536,8 +536,8 @@ Väinölang and Phase A continues on the new toolchain.
 
 - [ ] Suspension lifted in Zinux docs (§6 new status row, branch rename
   `exp/vainolang` → `exp/p1a-consumer`)
-- [ ] HEAD stage3 published + pinned in branch CI (V6.1)
-- [ ] P1a readiness gate closed (V6.2)
+- [x] HEAD stage3 published + pinned in branch CI (V6.1)
+- [x] P1a readiness gate closed (V6.2)
 - [ ] PMM flipped, host + build + QEMU green (V6.3)
 - [ ] paging/VMM, heap, virtio-blk, snapshot/ELF flipped in order (V6.4)
 - [ ] P1a 5/5 green, published (V6.5)
