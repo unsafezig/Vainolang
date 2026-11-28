@@ -245,6 +245,63 @@ and an explicit migration decision.
   configs, pinned prefix `~/deps/vainolang-pinned/`, see Zinux
   `docs/PHASE0_EVIDENCE.md`); `.zigversion` flip deferred until the prefix
   is CI-published and hardware smoke is re-run.
+- Parallel-track decision 2026-11-27 (MUO-first), updated 2026-11-28
+  (Kotka-phase, owner): Zinux `main` stays on Zig 0.16
+  (`main@0bfea50 Kotka`); the MUO matrix pause is over. Adoption work
+  runs in Zinux `exp/p1a-consumer` (dual-toolchain matrix with the
+  pinned Väinölang binary, P1a enforcement, per-module M3 flips —
+  see V6); the old `exp/vainolang` line is archived (M1/M3a history).
+  `main` is untouched (no `.zigversion` change) until the Zinux §6
+  exit gate passes. No changes are made to the Zinux repo from this
+  repo; Zinux-side steps are recorded in Zinux docs.
+- Probe evidence 2026-11-28 (stock zig 0.16.0, no rebuild): 5 P1a
+  plain-Zig shapes pass `ast-check` 5/5; `build-obj` green 5/5 on
+  `x86_64-freestanding -mcpu x86_64+soft_float -O ReleaseSafe` and
+  5/5 on `aarch64-freestanding -O ReleaseSafe` (probes in temp dir,
+  not in repo; `export fn` error-union forms lowered to plain `fn`
+  for freestanding `start` compatibility). Enforcement errors
+  (`moved_from`, borrow-live, escape) still await the stage3 pipe
+  in `exp/p1a-toolchain` (branch ready; MUO gate passed at Kotka).
+- Toolchain ladder status 2026-11-28 (`exp/p1a-toolchain`, WSL):
+  branch created; native clone `~/wbuild/p1a-src` + worktree
+  `~/wbuild/p1a-base` at impl-only `3ecb5a87c1` (zero `@divCeil(`
+  call sites — verified by script; comments/table-def only).
+  Adaptations applied in worktree only (never to be committed):
+  `CodeGen.zig` from `34fcf55d43` (graceful wasm, missing
+  generated `assembly.zig`), `Legalize.zig` `.int_cast`→`.intcast`,
+  `FuncGen.zig` `lowerType(x, .by_value)`→`lowerType(x)` (2 sites
+  reverted to `std.math.divCeil` form), `build.zig` max_rss
+  8G→10G (scaffolding only). Stage3-A VALIDATED 2026-11-28:
+  `~/wbuild/stage3-p1a-base/bin/zig` (3.25 GB Debug+static-LLVM),
+  version `0.16.0-dev.16+3ecb5a87c`, `@divCeil`+u128 test green
+  (LLVM backend present).   OOM lesson: Debug+static-LLVM stage3
+  peaks ~9.5 GB RSS; on the 11 GB box run `-j1`/`-j2` + `nice`
+  in a quiet window, never concurrently with Zinux boot-test/QEMU
+  work. HEAD build (`exp/p1a-toolchain` @ `93fc6d4`, host=stage3-A)
+  running; `build.zig` max_rss bumped to fit the link peak
+  (worktree scaffolding only).
+- Toolchain validation 2026-11-28 (WSL, `~/wbuild`): stage3-A
+  (`0.16.0-dev.16+3ecb5a87c`, 3.25 GB) runs, `zig targets` OK,
+  `-fllvm` accepted, `build-obj` green (default + `-fllvm`),
+  `@divCeil`+u128 test green. HEAD stage3
+  (`~/wbuild/stage3-p1a/bin/zig`, `0.16.0-dev.48+93fc6d4ea`,
+  3.19 GB) built with stage3-A host: all 18 M2 checks verified
+  by direct compile (3 positives build clean; 15 negatives fail
+  with the exact expected `file:line:col` + message), filtered
+  `test-cases` suites (`vaara`, `lainaa`, `luovuta`) exit 0, and
+  the FULL `test-cases` suite exits 0 (genuineness: empty-output
+  runs re-executed with exit-code capture; direct per-file
+  compile proves non-vacuous).
+- Disk cleanup 2026-11-28 (`~/wbuild` 126 GB → 68 GB, ~58 GB
+  reclaimed; Box free 727 GB → 785 GB): removed LLVM build tree
+  `llvm-build-zig/` (54 GB; install prefix `llvm21z/` proven by
+  two successful stage3 builds), dead prefixes `stage3-a/`,
+  `stage3-m2/` (no `bin/zig`), stale caches `cache-a/`,
+  `cache-m2/`, stale `vaino*/.zig-cache*` (~4.8 GB).
+  Retained: `llvm21z/`, LLVM/zlib/zstd sources, both validated
+  compilers, all repos + worktrees incl. uncommitted scaffolding,
+  all active per-compiler caches, `apt/` offline payload,
+  `llvm21/` sysroot (uncertain purpose), logs/evidence.
 
 ---
 
@@ -417,6 +474,75 @@ the language memory model instead of running two authorities.
 - [ ] QEMU full boot green (x86_64 + ARM64) after each kernel migration step.
 - [ ] No `**`-style silent semantic drift: the model is 0.16-compatible
   until an explicit migration decision (V4 rule).
+
+---
+
+## V6 — Adoption: getting the language into use (Kotka-phase)
+
+> Decided 2026-11-28 (owner): the MUO suspension is lifted for branch
+> work. Zinux `main` stays on Zig 0.16. All adoption work runs in
+> Zinux `exp/p1a-consumer` (tracking `main@0bfea50 Kotka`, verified:
+> committed tree identical to `main`, only test-generated `.bin`
+> drift in the worktree). No `.zigversion` flip on `main` until the
+> Zinux §6 exit gate passes.
+
+### V6.1 Publish the native toolchain (unblocks everything)
+
+- Publish the HEAD stage3 (`0.16.0-dev.48+93fc6d4ea`, built with the
+  stage3-A host, full `test-cases` green): binary + sha256 +
+  provenance (recipe, LLVM prefix, evidence pointer).
+- Wire it into the branch dual-toolchain matrix (stock 0.16 vs pinned
+  Väinölang) for `exp/p1a-consumer` CI.
+- Done when: branch CI runs both toolchains reproducibly from the pin.
+  (Closes the 2026-10-26 "paused at pin/publish" status: the Windows-exe
+  / Wine / WSL-bootstrap failures are history — the native artifact
+  exists since 2026-11-28.)
+
+### V6.2 Close the P1a readiness gate (Vision §13)
+
+- Verify: 5 P1a sketches internally consistent, M2 limits restated as
+  enforced-vs-designed, no new syntax/tags implied, test names reserved.
+- Then open P1a enforcement in `exp/p1a-toolchain`; publishable when
+  the 5 cases are green on the validated stage3 + full `test-cases`
+  with no regressions.
+
+### V6.3 M3b flip — PMM first (flip map)
+
+- Mechanical `luovuta` transfer at the M3a seams, paging/VMM roles and
+  `cpu-reg` markers per the recorded flip map.
+- Per-module rule (record before the first flip): a flipped module
+  builds with Väinölang only (stock 0.16 rejects the syntax at parse);
+  unflipped modules stay dual-green. QEMU green after every step.
+- Done when: PMM flipped, host + kernel-build + QEMU green, no regressions.
+
+### V6.4 Module order
+
+PMM → paging/VMM → heap → virtio-blk → snapshot/ELF loader.
+One module at a time; red stops the line.
+
+### V6.5 P1a implementation + M4
+
+- P1a: implement the 5 locked cases, publish when green.
+- M4: DMA/physical ownership tied to capabilities (grant = lend);
+  needs hardware/IOMMU procedures, not just the checker.
+
+### V6.6 Exit gate (unchanged, Zinux §6)
+
+Host + smoke + full boot on **both** toolchains, `REAL_HARDWARE.md`
+without unexplained regression → `main` flips `.zigversion` to
+Väinölang and Phase A continues on the new toolchain.
+
+### V6.7 Status
+
+- [ ] Suspension lifted in Zinux docs (§6 new status row, branch rename
+  `exp/vainolang` → `exp/p1a-consumer`)
+- [ ] HEAD stage3 published + pinned in branch CI (V6.1)
+- [ ] P1a readiness gate closed (V6.2)
+- [ ] PMM flipped, host + build + QEMU green (V6.3)
+- [ ] paging/VMM, heap, virtio-blk, snapshot/ELF flipped in order (V6.4)
+- [ ] P1a 5/5 green, published (V6.5)
+- [ ] M4 specified + tested (V6.5)
+- [ ] Exit gate → `.zigversion` flip on `main` (V6.6)
 
 ## M2a — complete 2026-10-15 (`exp/vaara`: `cb2d2c92` + `c9693cbf` + `a20dca9f`)
 

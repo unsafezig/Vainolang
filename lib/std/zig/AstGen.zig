@@ -1026,6 +1026,46 @@ fn lainaaCheckEscape(
     }
 }
 
+/// P1a: error if a `mut` borrow is live across this error exit (`try` or
+/// `return error`). The error path would leave the function with the borrow
+/// live, so the borrow must end before any error exit. Shared borrows may
+/// cross; dead borrows (exit outside their boundary) pass. Token-range
+/// based like the M2 checks: no flow analysis, no new ZIR.
+fn lainaaCheckErrorExit(
+    gz: *GenZir,
+    exit_node: Ast.Node.Index,
+) !void {
+    const astgen = gz.astgen;
+    if (!astgen.lainaa_seen) return;
+    const tree = astgen.tree;
+    var it = astgen.lainaa_borrows.iterator();
+    while (it.next()) |entry| {
+        const owner_token = entry.key_ptr.*;
+        for (entry.value_ptr.items) |existing| {
+            if (!existing.is_mut) continue;
+            if (!lainaaIsLiveAt(tree, existing.boundary, exit_node)) continue;
+            const name = tree.tokenSlice(owner_token);
+            return astgen.failNodeNotes(exit_node, "mut borrow of '{s}' live across error exit", .{name}, &.{
+                try astgen.errNoteNode(existing.node, "borrow is live here", .{}),
+            });
+        }
+    }
+}
+
+/// P1a: root identifier of a `luovuta` operand: a plain identifier or a
+/// field-access chain rooted at one (`a`, `a.x`, `a.x.y`). Anything else
+/// (calls, indexing, ...) is out of scope until P1b.
+fn luovutaRootIdent(tree: *const Ast, operand_node: Ast.Node.Index) ?Ast.Node.Index {
+    var node = operand_node;
+    while (true) {
+        switch (tree.nodeTag(node)) {
+            .identifier => return node,
+            .field_access => node = tree.nodeData(node).node_and_token[0],
+            else => return null,
+        }
+    }
+}
+
 
 /// Error if the binding is marked moved-from (M2b-ii use after move).
 /// Skipped while lowering a marker operand itself, and when the file
@@ -1061,10 +1101,13 @@ fn genLuovuta(
         return astgen.failNode(node, "luovuta in comptime expressions is not supported", .{});
     }
     const operand_node = tree.nodeData(node).node;
-    if (tree.nodeTag(operand_node) != .identifier) {
+    // P1a: `luovuta a.x` marks the whole root `a` moved-from (conservative:
+    // no disjointness until P1b). Anything that is not a plain identifier
+    // or a field-access chain rooted at one still errors.
+    const root_ident = luovutaRootIdent(tree, operand_node) orelse {
         return astgen.failNode(operand_node, "luovuta operand must be a local variable", .{});
-    }
-    const ident_token = tree.nodeMainToken(operand_node);
+    };
+    const ident_token = tree.nodeMainToken(root_ident);
     const owner_token = switch (try lainaaResolve(gz, scope, ident_token)) {
         .local => |owner| lainaaDeclToken(owner) orelse return astgen.failTok(
             ident_token,
@@ -6371,6 +6414,13 @@ fn tryExpr(
         });
     }
 
+    // Väinölang V-2 P1a: a live `mut` borrow must not cross `try` — the
+    // error path would exit with the borrow live. Dead borrows (this `try`
+    // outside their boundary) and shared borrows pass.
+    if (astgen.lainaa_seen) {
+        try lainaaCheckErrorExit(parent_gz, node);
+    }
+
     // Ensure debug line/column information is emitted for this try expression.
     // Then we will save the line/column so that we can emit another one that goes
     // "backwards" because we want to evaluate the operand, but then put the debug
@@ -8544,6 +8594,16 @@ fn ret(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Inst.Ref
     // Väinölang V-2 M2b-i: borrowed values must not escape via return.
     if (astgen.lainaa_seen) {
         try lainaaCheckEscape(gz, scope, node, operand_node, "cannot return borrowed value");
+    }
+
+    // Väinölang V-2 P1a: `return error.X` with a live `mut` borrow must
+    // error — the error path exits with the borrow live. A plain
+    // identifier holding an error cannot be proven an error statically,
+    // so only the literal form is checked (deliberate limit).
+    if (tree.nodeTag(operand_node) == .error_value) {
+        if (astgen.lainaa_seen) {
+            try lainaaCheckErrorExit(gz, node);
+        }
     }
 
     if (tree.nodeTag(operand_node) == .error_value) {

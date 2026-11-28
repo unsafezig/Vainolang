@@ -65,10 +65,23 @@ The current `LANGUAGE.md` describes these implemented divergences:
     and MMIO-related helpers.
 -   `@divCeil` has been selectively adopted from newer Zig development.
 
-The documented M2 implementation was validated on an LLVM stage3
-compiler based on `0.16.0-dev.36`, with the listed positive and negative
-tests and the full `test-cases` suite passing at the time recorded in
-`LANGUAGE.md`.
+The documented M2 implementation is merged to `main` and was validated
+on an LLVM stage3 compiler based on `0.16.0-dev.36`, with the listed
+positive and negative tests and the full `test-cases` suite passing
+at the time recorded in `LANGUAGE.md` (2026-10-16).
+
+The toolchain ladder re-validated M2 on self-built LLVM stage3
+compilers (2026-11-28, `exp/p1a-toolchain`): stage3-A at
+`0.16.0-dev.16+3ecb5a87c` (Debug + static LLVM) and a HEAD stage3 at
+`0.16.0-dev.48+93fc6d4ea` built with the stage3-A host. All 18 M2
+checks (3 positive, 15 negative) were verified by direct compilation
+with the exact expected `file:line:col` diagnostics, and the full
+`test-cases` suite exits 0. Priority 1 enforcement is locked to five
+P1a cases (error-path use-after-move, error-path live borrow, `defer`
+ordering, `vaara`-no-escape, partial-move whole use); enforcement
+work opens once the P1a readiness gate (Vision §13) passes — the MUO
+gate is behind us at Kotka. Zinux-side work runs in `exp/p1a-consumer`,
+per `ROADMAP.md`.
 
 ### 2.2 Current limitations that must remain visible
 
@@ -193,6 +206,13 @@ The objective is not to copy Rust's syntax or every detail of its borrow
 checker. Rust demonstrates the value of static ownership and borrowing;
 Väinölang should choose the least complex model that safely expresses
 its kernel and driver requirements.
+
+Design principles: **explicit over inferred** (transfers and bounds
+are stated, not guessed); **restricted over magical** (if analysis
+cannot prove an operation safe, reject it or require an explicit
+`vaara` scope); **sound over convenient** (a narrower feature is
+preferable to analysis that gives false confidence). The first stage
+defines exactly which program shapes are supported and which are not.
 
 ### 5.2 Linear resources
 
@@ -329,12 +349,33 @@ They solve different problems:
 -   Barriers constrain ordering at the compiler, CPU or device interface
     as specified by the target architecture.
 
-Zig 0.16's published language reference lists some atomic documentation
-as TODO and describes async functions as having regressed, with a
-lower-level I/O-oriented direction planned. This is a concrete example
-of why Väinölang should evaluate upstream features against its own
-requirements rather than assume the host language already provides a
-complete OS concurrency model.
+Zig 0.16 introduces a redesigned I/O interface through `std.Io`,
+where an explicit I/O instance is passed to operations. The release
+includes threaded I/O and experimental event-driven implementations.
+
+This should not be confused with the restoration of Zig's
+language-level async functions: the 0.16 language reference still
+describes those as regressed since 0.11.0, with reintroduction
+planned as lower-level primitives supporting I/O implementations.
+
+The 0.16 language reference also retains TODO entries for parts of
+its atomic-operation documentation, including atomic RMW and
+memory-ordering details.
+
+Väinölang should evaluate these developments separately:
+I/O abstraction, task-level concurrency, language-level async
+primitives, and the memory model required by an operating system.
+A general-purpose I/O interface does not by itself define a complete
+kernel concurrency or device-memory model.
+
+The language's memory semantics must be defined independently of
+the selected compiler backend. LLVM is a possible implementation
+backend, not the authority that defines Väinölang's source-level
+guarantees. Backend validation must include IR-level inspection of
+volatile and atomic operations, memory-ordering verification,
+target-specific machine-code inspection, MMIO ordering/width tests,
+and per-architecture regressions. No backend optimization may
+silently weaken the defined guarantees.
 
 ### 6.2 DMA as an ownership protocol
 
@@ -463,29 +504,238 @@ A successful compilation is not a proof of system correctness.
 
 ## 9. Error Handling and Failure Semantics
 
-Väinölang's error model remains an open design area.
+Väinölang's error model remains an open design area, and it is the
+highest-priority design gap: ownership without failure semantics
+promises more than the analysis can deliver.
 
 The language should preserve explicit, freestanding-friendly error
-handling without mandatory hidden allocation.
+handling without mandatory hidden allocation. Kernel panic and
+ordinary error return must not mean the same thing.
 
-Investigate clear distinctions between:
+Before expanding ownership analysis, define owned-resource behaviour
+on every exit path:
 
--   Expected recoverable errors.
--   Resource exhaustion.
--   Device and I/O errors.
--   Cancellation and timeout.
--   Programmer errors and violated invariants.
--   Unrecoverable kernel failures.
+| Exit path | Design question to resolve |
+|---|---|
+| Normal return | Transfer ownership or release? |
+| Recoverable error | How are owned resources propagated, not dropped? |
+| `defer` / error paths | Exact cleanup ordering? |
+| Cancellation | Can the operation stop safely mid-flight? |
+| Timeout | Who owns the in-flight operation? |
+| Panic | Which guarantees survive? |
+| Abort | What holds without normal cleanup? |
+| Recovery | Under what conditions may execution continue? |
 
-The language should make it clear which operations may fail and ensure
-that failure paths do not silently discard owned resources.
+Rules for the design:
 
-Linear resources and exception-like control flow require particular
-care: every exit path must preserve or dispose of resources according to
-explicit rules.
+-   Linear/affine resources: no silent duplication, leak, or use-after-consume.
+-   Kernel panic and ordinary error return are distinct: different guarantees, different tests.
+-   DMA/device ownership transitions must be defined per exit path, not only the happy path.
+-   Do not copy `errdefer` syntax or ban exceptions before this semantics is specified. Syntax follows semantics, with compiler tests for every supported exit path.
 
-Do not settle the final syntax before the semantics and interaction with
-ownership have been specified.
+### Path granularity (fields, indices, aggregates)
+
+Current M2 covers plain identifiers only. The Priority 1 design
+must define the next step without promising full inference:
+
+-   Whole vs. partial: moving or mutably borrowing `buf` conflicts with any live use of `buf`, `buf[i]` or `buf.field`; disjoint field paths (`a.x` vs. `a.y`) may coexist only when the compiler can prove disjointness from the path syntax alone.
+-   Index paths with runtime values (`buf[i]`, slices) are assumed to potentially overlap unless proven otherwise; unprovable overlap is rejected or requires explicit `vaara`.
+-   Partial moves leave the parent in a partially moved-from state: only disjoint, still-owned paths remain usable; reinitialisation must restore the whole value before whole-value use.
+-   Transitive aliases and call/block-result escapes stay unchecked in v1 and must be listed as such; they do not silently become safe.
+
+### Interaction with `vaara`
+
+-   `vaara` explains *how* memory is touched, never *whether* it may be: ownership, borrow and capability checks stay active inside the block.
+-   `vaara` does not extend lifetimes, permit escapes, or suspend `lainaa`/`luovuta` checking; a borrow that would otherwise escape still errors inside `vaara`.
+-   Cleanup ordering (`defer`/error paths) inside `vaara` follows the same rules as outside; the block adds auditability (reason + owner + ledger row), not new cleanup semantics.
+-   Every `vaara` site on an error/panic path must still be ledger-listed; danger hidden in rarely taken paths is the primary audit target.
+
+### Partial moves and reinitialisation
+
+-   Moving `a.x` marks only `a.x` moved-from; `a.y` stays usable when disjointness is provable from syntax alone, otherwise the whole `a` is treated as moved-from.
+-   Whole-value use of `a` after a partial move is an error until every moved-from path is reinitialised with a fresh whole value (plain `=` on the parent clears all marks; `=` on one field clears only that field).
+-   A second move of the same path, or any use (read, borrow, return, call argument) of a moved-from path, is an error on every control-flow path, including error returns.
+-   These are semantic rules for a future checker; M2 still enforces plain identifiers only and leaves field/index moves unchecked by design.
+
+P1b disjoint rule (pseudocode, no syntax change):
+
+```text
+// P1a (conservative): `luovuta a.x` marks whole `a` moved-from.
+// P1b (disjoint): path marks are per field-chain; `a.y` stays usable.
+path_marks: set of field-chains (starts empty)
+on `luovuta a.x`: if `a` or `a.x` in path_marks -> error; path_marks += `a.x`
+on whole use of `a`: error iff any chain `a.*` in path_marks
+on `a = ...`: clear all `a.*` marks; on `a.y = ...`: clear only `a.y` (+ its subpaths)
+index/slice `buf[i]`: never disjoint in P1b; whole `buf` marked (same as P1a)
+```
+
+Illustrative `vaara`-escape sketch (not a test file):
+
+```text
+// p1_vaara_no_escape (planned negative): still errors inside vaara
+fn f() !*u8 {
+    var buf: [8]u8 = .{...};
+    vaara "esc-proof" {
+        const r = lainaa buf;
+        return r; // error: borrow escapes owner's scope, vaara does not waive it
+    }
+}
+```
+
+Illustrative index-overlap sketch (not a test file):
+
+```text
+// p1_index_overlap_reject (planned negative, P1b): runtime index never disjoint
+fn g(i: usize) void {
+    var buf: [8]u8 = .{...};
+    const m = lainaa mut buf; // mut borrow of whole buffer live
+    buf[i] = 1;               // error: may overlap live mut borrow; requires vaara
+    _ = m;
+}
+// p1_partial_move_disjoint_ok (planned positive, P1b): field chains may be disjoint
+// luovuta pkt.hdr + use of pkt.payload compiles iff chains provably disjoint.
+```
+
+### DMA and device ownership per exit path
+
+Ownership transfer to a device must be explicit and reversible:
+
+-   Happy path: CPU prepares → OS validates (size, alignment, mapping, rights) → authority moves to device → CPU access forbidden in the denied manner → completion observed → required cache synchronisation → ownership returns to CPU or buffer retired.
+-   Error return before handoff: CPU keeps ownership and releases or retries per explicit rules; no half-transferred state.
+-   Cancellation/timeout after handoff: ownership stays with the device until completion, abort-acknowledged, or IOMMU-revoked; CPU must not touch the buffer meanwhile; whoever observes completion performs the sync + return.
+-   Panic/abort with in-flight DMA: no normal cleanup is promised; the design must state which regions are fenced, quiesced, or left to reset, and what the next boot may assume.
+-   The type checker alone cannot verify device behaviour; the language makes the transfer points explicit and testable, hardware/IOMMU procedures enforce the rest.
+
+Illustrative DMA sketch (not a test file):
+
+```text
+// p1_dma_use_while_device_owns (planned negative, P1b)
+fn submit(buf: []u8) void {
+    handoff(buf);          // authority moves to device (design-level transfer)
+    buf[0] = 1;            // error: CPU access while device-owned
+    _ = buf;
+}
+// Allowed only with explicit scope + rights proof (still design):
+// vaara "dma-reg, owner: drv" { volatile_write(dev.reg, 1); }
+// Capability/rights check stays active inside vaara; vaara never grants authority.
+```
+
+### Planned exit-path test matrix (design, not implemented)
+
+Same file/error-comment format as M2 (`test/cases/compile_errors/`,
+`// :line:col: error:` + `note:` where relevant; columns verified
+empirically at implementation time per `AGENTS.md`, never predicted).
+No test files are added until a checker exists; this list defines
+what "Priority 1 done" must cover:
+
+| Planned case | Phase | Kind | Expected result |
+|---|---|---|---|
+| `p1_error_path_use_after_move` | P1a | negative | use of moved-from binding on `err` return path errors; `note: moved here` |
+| `p1_error_path_borrow_live` | P1a | negative | `mut` borrow live across error return errors |
+| `p1_defer_ordering_ok` | P1a | positive | `defer` cleanup order with owned resource compiles |
+| `p1_defer_use_after_move` | P1a | negative | negative side of `p1_defer_ordering_ok`: `defer` body reading moved-from binding errors, normal and error paths alike |
+| `p1_vaara_no_escape` | P1a | negative | borrow escaping via `return` inside `vaara` still errors |
+| `p1_partial_move_whole_use` | P1a | negative | whole use of `a` after `luovuta a.x` errors until reinit (conservative: whole treated moved-from) |
+| `p1_partial_move_disjoint_ok` | P1b | positive | `luovuta a.x` + use of `a.y` compiles (disjoint provable) |
+| `p1_partial_move_reinit_ok` | P1b | positive | whole `=` on parent clears marks; whole use compiles |
+| `p1_index_overlap_reject` | P1b | negative | `buf[i]` vs. live `mut` borrow of `buf` errors or requires `vaara` |
+| `p1_dma_use_while_device_owns` | P1b | negative | CPU access during device ownership errors or requires `vaara` + rights proof |
+| `p1_cancel_owner_defined` | P1b | integration | cancellation test proves single owner after timeout (host + QEMU, not just compile) |
+
+P1a is the minimal enforceable core: plain-identifier lexical
+checking extended to error/`defer` paths, no path-disjointness
+reasoning, no hardware. P1b adds disjoint fields, index overlap,
+DMA and cancellation. Panic/abort and IOMMU-fence behaviour are
+integration tests, not `compile_errors` cases: they need host/QEMU
+evidence, never a bare `// error` expectation.
+
+P1a done summary — LOCKED 2026-11-28 to these 5 cases (each closable without new syntax/tags; publishable when green):
+
+| P1a case | Done when |
+|---|---|
+| `error_path_use_after_move` | moved-from on err path errors with `note: moved here`; reinit clears |
+| `error_path_borrow_live` | live `mut`/conflicting borrow on err path errors; dead borrow passes |
+| `defer_ordering_ok` | LIFO `defer` on normal + err paths compiles iff no live borrow/moved use |
+| `vaara_no_escape` | `return` of borrow inside `vaara` errors; ledger row still required |
+| `partial_move_whole_use` | `luovuta a.x` treats whole `a` moved-from; whole use errors until whole `=` |
+
+Locked scope: no P1b rows in this phase; freestanding `build-obj` probes (x86_64 soft-float + aarch64, no QEMU boot required) are allowed as supporting evidence. Publishable as soon as the 5 are green on a validated stage3 + full `test-cases` with no regressions.
+
+P1b done summary (starts only after P1a gate passes):
+
+| P1b case | Done when |
+|---|---|
+| `partial_move_disjoint_ok` | `a.x`/`a.y` disjoint iff provable from syntax; otherwise whole-`a` rule stays |
+| `partial_move_reinit_ok` | field-`=` clears only that chain; parent-`=` clears all; whole use then compiles |
+| `index_overlap_reject` | runtime index/slice never disjoint; overlap errors or requires `vaara` |
+| `dma_use_while_device_owns` | CPU access in `device-owned` errors; `vaara` + rights proof is the only exception path |
+| `cancel_owner_defined` | single winner + sync by winner proven on host model and QEMU; no double return |
+
+### P1a lexical rule (pseudocode, no syntax change)
+
+Illustrative only; existing `lainaa`/`luovuta`/`vaara` spellings unchanged:
+
+```text
+moved_from: set of plain identifiers (starts empty)
+borrow_live: map identifier -> {shared n | mut}
+on `luovuta x`: if x in moved_from -> error; if borrow_live[x] -> error; else moved_from += x
+on `lainaa x` / `lainaa mut x`: if x in moved_from -> error; check mut-exclusivity as in M2b-i
+on plain `x = ...`: moved_from -= x; borrow_live[x] must be empty else error
+on any use of x (read, borrow, call arg, return): if x in moved_from -> error
+at function end: join normal + every error/`defer` path; x is moved-from after join iff moved-from on all incoming paths without reinit; borrow_live must be empty on every exit path
+`defer` runs in LIFO order on each path; a `defer` that uses x while borrow_live[x] or x in moved_from -> error
+conservative P1a: `luovuta a.x` marks whole `a` moved-from (no disjointness yet)
+```
+
+No lifetime inference, no new ZIR tags, no keyword changes:
+the checker would run on existing AST/ZIR nodes exactly as M2 does.
+
+Illustrative `defer` sketch (not a test file, columns not promised):
+
+```text
+// p1_defer_ordering_ok (planned positive): compiles under P1a
+fn f() !void {
+    var buf = acquire();
+    defer release(buf);        // LIFO slot 1: runs on every path, borrow must be dead here
+    const r = lainaa buf;      // shared borrow starts
+    try use(r);                // borrow ends before return; defer sees no live borrow
+}                              // normal + err paths both run release exactly once
+```
+
+Counter-case (planned negative `p1_defer_use_after_move`):
+a `defer` body that reads a binding already in `moved_from`
+on that path is an error, on normal and error paths alike.
+
+### Cancel/timeout ownership states
+
+-   `CPU-owned`: CPU may access; device must not. Timeout here cancels locally, no handoff to undo.
+-   `handoff-pending`: validation passed, device not yet acknowledged. Only the handoff initiator may cancel; cancellation returns to `CPU-owned`, never half-transferred.
+-   `device-owned`: completion, abort-ack, or IOMMU-revoke awaited. CPU access forbidden; timeout does not move ownership — it only requests abort. Ownership leaves this state via exactly one of: completion-observed, abort-acknowledged, or revoke-fenced, each naming who performs cache sync + return.
+-   `returned/retired`: single CPU owner again or buffer retired; the observer of the terminal event performs sync before any reuse.
+-   Double-completion and late-abort are errors in the test model: the second observer must see `already-returned`, never reclaim twice.
+
+Illustrative cancel integration (not a test file; host/QEMU evidence required):
+
+```text
+// p1_cancel_owner_defined (planned integration, P1b):
+// 1. CPU prepares buf, hands off -> state device-owned.
+// 2. Timeout fires -> only abort requested; CPU still must not touch buf.
+// 3. Exactly one terminal event wins: completion | abort-ack | revoke-fence.
+// 4. Winner performs cache sync + return to CPU-owned/retired; loser sees already-returned.
+// Acceptance: single owner after timeout on host model + QEMU run; no double sync/return.
+```
+
+Host model draft (design, no runtime change):
+
+```text
+state: CPU-owned | handoff-pending | device-owned | returned/retired
+request_abort(): allowed in handoff-pending (initiator only) and device-owned (any owner);
+  never moves state directly, only records abort-requested
+observe_terminal(ev): first caller wins; winner runs sync + return, state -> returned/retired;
+  late callers get already-returned and must not sync/return again
+forbidden: CPU access in device-owned; device access in CPU-owned/returned;
+  two winners; sync by non-winner; reuse before sync
+```
 
 ## 10. Compile-Time Programming and System Description
 
@@ -631,56 +881,65 @@ remain important parts of the assurance story.
 
 These are research priorities, not a committed implementation schedule.
 
-### Priority 1 --- Complete the memory model
+### Priority 1 --- Define failure and resource lifecycle semantics
 
--   Expand ownership tracking beyond plain identifiers.
--   Track field, index and aggregate access paths.
+-   Specify normal returns, recoverable errors, `defer`/error paths.
+-   Define cancellation, timeout, panic, abort, and recovery rules.
+-   Guarantee linear/affine resources survive every exit path.
+-   Add compiler tests for all supported exit paths.
+-   No syntax decisions before semantics.
+
+P1a → P1b gate (design, not a schedule): disjoint field
+reasoning starts only after the P1a core (plain-identifier
+error/`defer` paths, `vaara`-no-escape, conservative whole-use)
+is specified with passing sketches; index/slice paths are never
+disjoint; any unprovable overlap stays reject-or-`vaara`.
+
+P1a readiness gate (before any enforcement opens after MUO):
+P1a sketches complete and internally consistent; M2 limits
+restated as enforced vs. designed; no new syntax/tags implied;
+`test/cases/compile_errors` names reserved but files not added;
+consumer matrix resumed Kotka-phase as the Zinux V6.1 dual-toolchain
+matrix (`exp/p1a-consumer`; MUO pause over) and gates the first
+enforcement phase.
+
+P1a done means each sketch answers: which paths are checked,
+what clears the mark, what errors on which path, and how
+`vaara` interacts — with no open "to be decided" on the P1a
+rows (`error_path_use_after_move`, `error_path_borrow_live`,
+`defer_ordering_ok`, `vaara_no_escape`, `partial_move_whole_use`).
+
+### Priority 2 --- Complete the memory model
+
+-   Expand ownership beyond plain identifiers; track field/index paths.
 -   Improve alias and escape analysis.
--   Define lifetime and region semantics.
--   Specify partial moves and initialisation.
+-   Define lifetime/region semantics; specify partial moves.
 -   Add soundness-focused positive and negative tests.
 
-### Priority 2 --- Connect capabilities to ownership
+### Priority 3 --- Connect capabilities to ownership
 
--   Define capability transfer as an authority-limited borrow or move
-    where appropriate.
--   Specify revocation semantics.
--   Define how memory-region ownership and capability rights interact.
--   Prevent authority amplification through derived references.
--   Clarify which guarantees are compile-time, runtime or
-    hardware-enforced.
+-   Define transfer as authority-limited borrow/move; specify revocation.
+-   Prevent authority amplification; clarify compile/runtime/hardware split.
 
-### Priority 3 --- Model address stability and device memory
+### Priority 4 --- Model address stability and device memory
 
--   Design pinning or an equivalent address-stability mechanism.
--   Define physical and virtual address types.
--   Specify MMIO access.
--   Specify DMA ownership and synchronisation transitions.
+-   Design pinning; define physical/virtual types, MMIO, DMA transitions.
 -   Test device lifecycle and cancellation cases.
 
-### Priority 4 --- Define execution contexts and concurrency
+### Priority 5 --- Define execution contexts and concurrency
 
--   Specify atomics and memory ordering.
--   Define interrupt and non-blocking contexts.
--   Add no-allocation or bounded-allocation constraints where useful.
--   Model lock ownership and interrupt-safe locking.
--   Test concurrent and interrupt-driven scenarios.
+-   Specify atomics, memory ordering, interrupt/non-blocking contexts.
+-   Model lock ownership; test concurrent scenarios.
 
-### Priority 5 --- Add contracts and effects
+### Priority 6 --- Add contracts and effects
 
--   Start with function preconditions and postconditions.
--   Add global-state and resource-effect descriptions.
--   Integrate static analysis.
--   Select a small number of kernel components for stronger
-    verification.
+-   Start with pre/postconditions and global-state effects.
+-   Select few kernel components for stronger verification.
 
-### Priority 6 --- Gradually own the toolchain
+### Priority 7 --- Gradually own the toolchain
 
--   Define the language's semantic compatibility policy.
--   Keep upstream Zig changes in a reviewed adoption process.
--   Version language divergences.
--   Develop Väinölang-native module and build concepts only when
-    justified.
+-   Keep reviewed upstream adoption; version divergences.
+-   Develop native module/build concepts only when justified.
 -   Preserve reproducible compiler and OS builds.
 
 ## 14. How to Decide Whether a Feature Belongs in Väinölang
@@ -705,25 +964,26 @@ A feature should not be added merely because another language has it.
 ## 15. The Definition of Success
 
 Väinölang succeeds when it makes Väinö OS measurably safer, more
-predictable and easier to maintain than the same system would be using
-the unmodified Zig baseline.
+predictable and easier to maintain than the same system using the
+unmodified Zig baseline — measured on the same OS code and tests,
+not cherry-picked examples. Raw-pointer counts alone are not success:
+low-level pointers remain necessary in an OS.
 
-Evidence should include:
+| Goal | Evidence |
+|---|---|
+| Memory/resource misuse caught | Predefined negative test suite |
+| Ownership correct | Move/borrow test matrix |
+| DMA safe | Ownership-transition tests |
+| Dangerous code managed | `vaara` audit ledger, shrinking where possible |
+| Backend correct | IR + machine-code tests, MMIO width/ordering |
+| No hidden cost | Same-kernel baseline vs. Väinölang performance |
+| Maintainable | Change cost, defect and analysis effort vs. baseline |
+| Reliable | Fault-injection and hardware tests |
 
--   Fewer unstructured raw-pointer operations.
--   Auditable and shrinking dangerous-code boundaries.
--   Compiler rejection of realistic memory and resource misuse cases.
--   Explicit DMA and device ownership transitions.
--   Clear concurrency and interrupt-context rules.
--   Reproducible low-level code generation.
--   No unacceptable runtime or performance overhead.
--   Reduced complexity in kernel and driver implementations.
--   Documented limitations and trusted assumptions.
-
-The aim is not to claim that all bugs are impossible. The aim is to make
-important classes of errors unrepresentable, make remaining dangerous
-operations explicit, and provide evidence for the properties that
-matter.
+Consumer gate (required going forward): Zinux `exp/p1a-consumer`
+host suite, x86_64 kernel steps + aarch64 build/verify, and QEMU
+boot/smoke with zero regressions versus baseline. Flag-off must
+prove no regression before the next compiler phase builds on top.
 
 ## 16. Relationship to Möykky and Väinö OS
 

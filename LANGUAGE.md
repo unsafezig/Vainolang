@@ -152,6 +152,10 @@ Rule of thumb:
 > explicit move (`luovuta`). This section is now enforced language, not
 > just design: M2 is merged to `main` and validated on the LLVM stage3
 > (`0.16.0-dev.36`, all M2 tests + full `test-cases` green).
+> Toolchain-ladder re-validation (2026-11-28, `exp/p1a-toolchain`):
+> all 18 M2 checks re-verified by direct compile on self-built LLVM
+> stage3-A (`0.16.0-dev.16+3ecb5a87c`) and HEAD stage3
+> (`0.16.0-dev.48+93fc6d4ea`), full `test-cases` suite exits 0.
 
 Zig's memory model is superseded by the following rules.
 
@@ -251,6 +255,9 @@ the language makes the decision visible.
 
 ### 4.3 Error handling
 
+> **Status: planned, next design priority (Vision Priority 1).**
+> No divergence from Zig's error model is defined here yet.
+
 Error handling must remain explicit and suitable for freestanding systems software.
 
 Changes are allowed when they:
@@ -260,7 +267,74 @@ Changes are allowed when they:
 - remain usable without a hidden runtime
 - avoid unnecessary allocation
 
-No final divergence from Zig's error model is defined here yet.
+Design must define owned-resource behaviour on every exit path
+before any syntax decision. Kernel panic and ordinary error return
+must not mean the same thing. See `Vainolang_Language_Vision.md` §9
+and §13.
+
+Planned rules (design only, not enforced yet):
+
+- Normal return: ownership transfers explicitly or the resource is
+  released; no implicit drop of owned resources.
+- Recoverable error: propagation without silent drop; error paths
+  preserve or dispose of resources per explicit rules.
+- `defer` / error-path cleanup: exact ordering specified.
+- Cancellation / timeout: the owner of the in-flight operation is
+  defined; no access after ownership leaves the CPU.
+- Panic / abort: which guarantees survive is specified; recovery, if
+  any, has explicit preconditions.
+- Linear / affine resources: no silent duplication, leak, or
+  use-after-consume on any path.
+- Path granularity (design, M2 still plain-identifier only): whole
+  moves/borrows conflict with any sub-path use; disjoint field paths
+  may coexist only when disjointness is provable from syntax alone;
+  runtime index paths are assumed overlapping unless proven otherwise;
+  partial moves leave the parent partially moved-from until the whole
+  value is reinitialized. Unprovable cases are rejected or require an
+  explicit `vaara` scope.
+- `vaara` interaction (design): `vaara` never weakens ownership,
+  borrow, or capability checks, extends lifetimes, or permits escapes;
+  it adds auditability (reason + owner + ledger row), not new cleanup
+  semantics. `vaara` sites on error/panic paths must still be listed.
+- Partial moves (design, not enforced in M2): moving `a.x` marks only
+  that path moved-from; whole-value use requires reinitialisation of
+  every moved-from path; second moves and uses of moved-from paths are
+  errors on all paths including error returns.
+- DMA per exit path (design): handoff is CPU prepare → validate →
+  device owns (CPU access forbidden) → completion/cancel/timeout
+  observed → sync → return or retire; in-flight panic/abort states
+  what is fenced or left to reset. The checker makes transfer points
+  explicit; hardware procedures enforce the rest.
+
+Planned exit-path test matrix (design, files not yet added;
+LOCKED 2026-11-28: P1a = 5 cases, publishable when green):
+P1a `p1_error_path_use_after_move`, `p1_error_path_borrow_live`,
+`p1_defer_ordering_ok` (+ `p1_defer_use_after_move`: its negative side,
+`defer` body reading moved-from errors), `p1_vaara_no_escape`,
+`p1_partial_move_whole_use` (conservative whole-moved-from);
+P1b `p1_partial_move_disjoint_ok`, `p1_partial_move_reinit_ok`,
+`p1_index_overlap_reject`, `p1_dma_use_while_device_owns`
+(all `test/cases/compile_errors` format with empirically verified
+`file:line:col`), plus `p1_cancel_owner_defined` as host/QEMU
+integration with states `CPU-owned` → `handoff-pending` →
+`device-owned` → `returned/retired` (single terminal observer does
+sync; timeout only requests abort, never moves ownership).
+Panic/abort and IOMMU-fence are integration-only. Freestanding
+`build-obj` probes (x86_64 soft-float + aarch64, no QEMU boot)
+are allowed as supporting evidence. See Vision §9 for the full table.
+
+P1a lexical rule (design, no syntax change): track `moved_from` and
+live borrows for plain identifiers; `luovuta`/`lainaa` on a
+moved-from binding is an error; plain `=` clears the mark only when
+no borrow is live; every use of a moved-from binding is an error;
+join normal + error/`defer` paths (moved-from after join iff
+moved-from on all inputs without reinit; borrows must be empty on
+every exit); `defer` runs LIFO per path. P1a treats `luovuta a.x`
+as whole-`a` moved-from. See Vision §9 pseudocode.
+
+No new keywords or ZIR tags are implied by this section
+(`Zir.Inst.Tag` is full). Any future checking must lower to existing
+constructs and keep `lainaa` / `luovuta` / `vaara` contextual.
 
 ### 4.4 Modules and compile-time execution
 
@@ -351,6 +425,14 @@ When a language behavior intentionally diverges from Zig:
 3. document the behavior here
 4. explain why the divergence exists
 5. update `AGENTS.md` if it changes how agents should work
+6. validate on the Zinux consumer matrix (`exp/p1a-consumer`: host suite,
+   x86_64 kernel steps + aarch64 build/verify, QEMU boot/smoke with
+   zero regressions vs. baseline) before the next compiler phase
+   builds on top. Zinux is at Kotka (`main@0bfea50`); the MUO matrix
+   pause is over. Zinux-side Väinölang work stays in its own branch
+   (`exp/p1a-consumer`, tracking `main@Kotka`) and never lands on
+   Zinux `main`; P1a enforcement opens once the P1a readiness gate
+   in Vision §13 passes.
 
 ---
 
@@ -370,7 +452,7 @@ Every entry should explain:
 | # | Area | Status | Väinölang behavior | Reason | Tests |
 |---|------|--------|--------------------|--------|-------|
 | V-1 | Opt-in `vaino` module | **current** (v1) | Versioned `vaino` module (`libs/vaino.zig` in Zinux): capability `Rights` mask constants + `toMask`/`fromMask`/`narrow` helpers, MMIO `packed struct` + `volatile` read/write patterns, `vaino-version` stamp + `build -Dvaino` flag. Only active via explicit `@import("vaino")`; default build has no language change. | Centralize `@bitCast` conversions in one audited place ahead of the 0.17 `@bitCast` semantic change; reduce repetition without implicit semantics. | Zinux `tests/host/vaino_test.zig` (host) + kernel freestanding compile via `@import("vaino")` in `kernel/main.zig`; QEMU boot unchanged (default `-Dvaino=false`). |
-| V-2 | Ownership / borrow / `vaara` (M2: M2a + M2b-i + M2b-ii) | **current** (main) | Contextual `vaara "reason" {}` (M2a; identifier + string + block, no new reserved keyword): `vaara_block` AST node → ZIR `vaara_block` → Sema `in_vaara` scope. With `-fvaara-strict` (per-module opt-in, never inherited by dependencies), `@ptrFromInt`, `@ptrCast` (all forms incl. extended), and function-scope `asm` outside a block are compile errors. Contextual `lainaa x` / `lainaa mut x` (M2b-i, always on — triggered by the syntax itself, no flag): lexical borrow checking in AstGen (exclusivity, no escape via `return`/globals, no reassign-while-borrowed, `mut`-of-`const` / non-local / `comptime` guards); lowers exactly like `&x`. Contextual `luovuta x` (M2b-ii, always on): explicit move marking the binding moved-from; later uses, double moves, and moves-while-borrowed are errors; plain `=` reinitializes; `return luovuta x` transfers; identity lowering. No new ZIR tags anywhere (`Zir.Inst.Tag` is a full `enum(u8)`). All three constructs are valid as statements; ZON rejects all three; `zig fmt` renders all three. | Make the ~10 kernel dangerous sites visible and machine-checked (M1 lint becomes M2 errors); ownership transfers (PMM→VMM→driver) become recorded moves and borrows become lexically checked; `std`/deps stay non-strict under `vaara` so gradual module-at-a-time migration (M3) is possible. Finnish keywords, no English aliases in v1. | `vaara_block_ok` + 3 vaara negatives; `lainaa_ok` + 8 lainaa negatives; `luovuta_ok` + 4 luovuta negatives (all green on LLVM stage3 `0.16.0-dev.36`); full `test-cases` suite green (no regressions). |
+| V-2 | Ownership / borrow / `vaara` (M2: M2a + M2b-i + M2b-ii) | **current** (main) | Contextual `vaara "reason" {}` (M2a; identifier + string + block, no new reserved keyword): `vaara_block` AST node → ZIR `vaara_block` → Sema `in_vaara` scope. With `-fvaara-strict` (per-module opt-in, never inherited by dependencies), `@ptrFromInt`, `@ptrCast` (all forms incl. extended), and function-scope `asm` outside a block are compile errors. Contextual `lainaa x` / `lainaa mut x` (M2b-i, always on — triggered by the syntax itself, no flag): lexical borrow checking in AstGen (exclusivity, no escape via `return`/globals, no reassign-while-borrowed, `mut`-of-`const` / non-local / `comptime` guards); lowers exactly like `&x`. Contextual `luovuta x` (M2b-ii, always on): explicit move marking the binding moved-from; later uses, double moves, and moves-while-borrowed are errors; plain `=` reinitializes; `return luovuta x` transfers; identity lowering. No new ZIR tags anywhere (`Zir.Inst.Tag` is a full `enum(u8)`). All three constructs are valid as statements; ZON rejects all three; `zig fmt` renders all three. | Make the ~10 kernel dangerous sites visible and machine-checked (M1 lint becomes M2 errors); ownership transfers (PMM→VMM→driver) become recorded moves and borrows become lexically checked; `std`/deps stay non-strict under `vaara` so gradual module-at-a-time migration (M3) is possible. Finnish keywords, no English aliases in v1. | `vaara_block_ok` + 3 vaara negatives; `lainaa_ok` + 8 lainaa negatives; `luovuta_ok` + 4 luovuta negatives (all green on LLVM stage3 `0.16.0-dev.36`); full `test-cases` suite green (no regressions). Re-validated 2026-11-28 on self-built stage3-A (`0.16.0-dev.16+3ecb5a87c`) + HEAD (`0.16.0-dev.48+93fc6d4ea`): 18/18 M2 checks by direct compile, full `test-cases` green. |
 
 ### Adopted from Zig 0.17+
 

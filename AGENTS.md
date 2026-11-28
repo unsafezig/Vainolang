@@ -57,6 +57,10 @@ before "fixing" one.
   prefix builds without LLVM (~58 MB vs ~225 MB) and everything silently
   falls back to the x86_64 backend (`u128`/`f128` misbehave exactly like
   a miscompile). Always sanity-check prefix size and `-fllvm`.
+  `lib/` changes compile into the new binary from the HOST prefix lib,
+  not the tree — pass `--zig-lib-dir <repo>/lib` AND use a host whose
+  prefix lib already carries the change (see `stage3-p1a-dev`, never the
+  pinned prefix); `src/` changes always come from the tree.
 - **Cache hygiene:** the version string comes from `git describe`, so
   uncommitted compiler changes do NOT change cache digests. After any
   compiler-side change, nuke the test caches before trusting results.
@@ -83,7 +87,7 @@ before "fixing" one.
   new semantics. Every intentional divergence gets a `V-N` row in
   `LANGUAGE.md` §7.
 - Consumer validation: compiler takes that touch the frontend pipeline
-  get a consumer smoke on Zinux `exp/vainolang` (flag off = regression
+  get a consumer smoke on Zinux `exp/p1a-consumer` (flag off = regression
   proof) before the next compiler phase builds on top.
 - Disk: one active build dir per need, disposable per-compiler caches,
   keep `vainolang-pinned/` + LLVM/zlib/zstd sources, drop ladder
