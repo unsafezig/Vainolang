@@ -540,8 +540,8 @@ Väinölang and Phase A continues on the new toolchain.
 - [x] P1a readiness gate closed (V6.2)
 - [x] PMM flipped, host + build + QEMU green (V6.3)
 - [x] paging/VMM, heap, virtio-blk, snapshot/ELF flipped in order (V6.4)
-- [ ] P1a 5/5 green, published (V6.5)
-- [ ] M4 specified + tested (V6.5)
+- [x] P1a 5/5 green, published (V6.5)
+- [x] M4 specified + tested (V6.5)
 - [ ] Exit gate → `.zigversion` flip on `main` (V6.6)
 
 ## M2a — complete 2026-10-15 (`exp/vaara`: `cb2d2c92` + `c9693cbf` + `a20dca9f`)
