@@ -78,10 +78,14 @@ checks (3 positive, 15 negative) were verified by direct compilation
 with the exact expected `file:line:col` diagnostics, and the full
 `test-cases` suite exits 0. Priority 1 enforcement is locked to five
 P1a cases (error-path use-after-move, error-path live borrow, `defer`
-ordering, `vaara`-no-escape, partial-move whole use); enforcement
-work opens once the P1a readiness gate (Vision §13) passes — the MUO
-gate is behind us at Kotka. Zinux-side work runs in `exp/p1a-consumer`,
-per `ROADMAP.md`.
+ordering, `vaara`-no-escape, partial-move whole use) plus the `defer`
+negative side; the P1a readiness gate (Vision §13) passed 2026-11-28
+and enforcement is implemented on `exp/p1a-toolchain` (6 test files,
+green on validated LLVM stage3-p1 + full `test-cases` with no
+regressions + consumer smoke on Zinux `exp/p1a-consumer`, MUO gate
+behind us at Kotka). P1b (disjoint fields, index overlap, DMA checker,
+cancel integration) remains design. Zinux-side work runs in
+`exp/p1a-consumer`, per `ROADMAP.md`.
 
 ### 2.2 Current limitations that must remain visible
 
@@ -569,10 +573,12 @@ on `a = ...`: clear all `a.*` marks; on `a.y = ...`: clear only `a.y` (+ its sub
 index/slice `buf[i]`: never disjoint in P1b; whole `buf` marked (same as P1a)
 ```
 
-Illustrative `vaara`-escape sketch (not a test file):
+Illustrative `vaara`-escape sketch — IMPLEMENTED 2026-11-28 as
+`test/cases/compile_errors/p1_vaara_no_escape.zig` (still errors inside
+`vaara`):
 
 ```text
-// p1_vaara_no_escape (planned negative): still errors inside vaara
+// p1_vaara_no_escape (negative): still errors inside vaara
 fn f() !*u8 {
     var buf: [8]u8 = .{...};
     vaara "esc-proof" {
@@ -620,7 +626,8 @@ fn submit(buf: []u8) void {
 // Capability/rights check stays active inside vaara; vaara never grants authority.
 ```
 
-### Planned exit-path test matrix (design, not implemented)
+### Planned exit-path test matrix (P1a implemented 2026-11-28 on
+`exp/p1a-toolchain`, 6 files green; P1b design)
 
 Same file/error-comment format as M2 (`test/cases/compile_errors/`,
 `// :line:col: error:` + `note:` where relevant; columns verified
@@ -649,7 +656,7 @@ DMA and cancellation. Panic/abort and IOMMU-fence behaviour are
 integration tests, not `compile_errors` cases: they need host/QEMU
 evidence, never a bare `// error` expectation.
 
-P1a done summary — LOCKED 2026-11-28 to these 5 cases (each closable without new syntax/tags; publishable when green):
+P1a done summary — LOCKED 2026-11-28 to these 5 cases (each closable without new syntax/tags) + `defer` negative side; IMPLEMENTED 2026-11-28 (green on validated stage3-p1 + full `test-cases`, no regressions):
 
 | P1a case | Done when |
 |---|---|
@@ -659,7 +666,11 @@ P1a done summary — LOCKED 2026-11-28 to these 5 cases (each closable without n
 | `vaara_no_escape` | `return` of borrow inside `vaara` errors; ledger row still required |
 | `partial_move_whole_use` | `luovuta a.x` treats whole `a` moved-from; whole use errors until whole `=` |
 
-Locked scope: no P1b rows in this phase; freestanding `build-obj` probes (x86_64 soft-float + aarch64, no QEMU boot required) are allowed as supporting evidence. Publishable as soon as the 5 are green on a validated stage3 + full `test-cases` with no regressions.
+Locked scope: no P1b rows in this phase (P1a enforcement keeps the
+conservative whole-use rule); freestanding `build-obj` probes (x86_64
+soft-float + aarch64, no QEMU boot required) were used as supporting
+evidence. P1a published as stage3-p1 (`Vainolang` pin doc in Zinux
+`exp/p1a-consumer`).
 
 P1b done summary (starts only after P1a gate passes):
 
@@ -671,9 +682,10 @@ P1b done summary (starts only after P1a gate passes):
 | `dma_use_while_device_owns` | CPU access in `device-owned` errors; `vaara` + rights proof is the only exception path |
 | `cancel_owner_defined` | single winner + sync by winner proven on host model and QEMU; no double return |
 
-### P1a lexical rule (pseudocode, no syntax change)
+### P1a lexical rule (implemented in AstGen, still no syntax change)
 
-Illustrative only; existing `lainaa`/`luovuta`/`vaara` spellings unchanged:
+Existing `lainaa`/`luovuta`/`vaara` spellings unchanged (P1a added no
+new syntax, tags, or keywords):
 
 ```text
 moved_from: set of plain identifiers (starts empty)
@@ -688,9 +700,12 @@ conservative P1a: `luovuta a.x` marks whole `a` moved-from (no disjointness yet)
 ```
 
 No lifetime inference, no new ZIR tags, no keyword changes:
-the checker would run on existing AST/ZIR nodes exactly as M2 does.
+the checker runs on existing AST/ZIR nodes exactly as M2 does
+(implemented 2026-11-28: `lainaaCheckErrorExit` hooked into `try` +
+`return error`; `luovuta` accepts field-access chains rooted at a local).
 
-Illustrative `defer` sketch (not a test file, columns not promised):
+Illustrative `defer` sketch — IMPLEMENTED 2026-11-28 as
+`test/cases/p1_defer_ordering_ok.zig` (compiles under P1a):
 
 ```text
 // p1_defer_ordering_ok (planned positive): compiles under P1a
@@ -702,7 +717,8 @@ fn f() !void {
 }                              // normal + err paths both run release exactly once
 ```
 
-Counter-case (planned negative `p1_defer_use_after_move`):
+Counter-case — IMPLEMENTED 2026-11-28 as
+`test/cases/compile_errors/p1_defer_use_after_move.zig`:
 a `defer` body that reads a binding already in `moved_from`
 on that path is an error, on normal and error paths alike.
 
@@ -725,7 +741,9 @@ Illustrative cancel integration (not a test file; host/QEMU evidence required):
 // Acceptance: single owner after timeout on host model + QEMU run; no double sync/return.
 ```
 
-Host model draft (design, no runtime change):
+Host model draft (design; OS-side M4 registry `dma_own.zig` in Zinux
+records device-owned ranges + grants since 2026-11-28 — checker hook
+is P1b):
 
 ```text
 state: CPU-owned | handoff-pending | device-owned | returned/retired
@@ -895,13 +913,14 @@ error/`defer` paths, `vaara`-no-escape, conservative whole-use)
 is specified with passing sketches; index/slice paths are never
 disjoint; any unprovable overlap stays reject-or-`vaara`.
 
-P1a readiness gate (before any enforcement opens after MUO):
-P1a sketches complete and internally consistent; M2 limits
+P1a readiness gate (passed 2026-11-28 — enforcement open and
+implemented): P1a sketches complete and internally consistent; M2 limits
 restated as enforced vs. designed; no new syntax/tags implied;
-`test/cases/compile_errors` names reserved but files not added;
+`test/cases/compile_errors` names reserved and files added (6 P1a files
+green on validated stage3-p1 + full `test-cases`, no regressions);
 consumer matrix resumed Kotka-phase as the Zinux V6.1 dual-toolchain
-matrix (`exp/p1a-consumer`; MUO pause over) and gates the first
-enforcement phase.
+matrix (`exp/p1a-consumer`; MUO pause over) and gated the first
+enforcement phase (done).
 
 P1a done means each sketch answers: which paths are checked,
 what clears the mark, what errors on which path, and how
