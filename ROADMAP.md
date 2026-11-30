@@ -524,9 +524,14 @@ the language memory model instead of running two authorities.
 PMM → paging/VMM → heap → virtio-blk → snapshot/ELF loader.
 One module at a time; red stops the line.
 
-### V6.5 P1a implementation + M4
+### V6.5 P1a implementation + M4 + P1b
 
 - P1a: implement the 5 locked cases, publish when green.
+- P1b: disjoint field chains, field-`=` clearing, index/slice hard
+  overlap, field-assign-borrowed/moved (DONE 2026-11-30 on
+  `exp/p1b-disjoint`: stage3-p1b `0.16.0-dev.56+cf2cbe4`, 30/30 direct
+  checks with empirical columns + full `test-cases` green + consumer
+  dual-test and full QEMU gate green on Zinux `exp/p1a-consumer`).
 - M4: DMA/physical ownership tied to capabilities (grant = lend);
   needs hardware/IOMMU procedures, not just the checker.
 
@@ -545,6 +550,7 @@ Väinölang and Phase A continues on the new toolchain.
 - [x] PMM flipped, host + build + QEMU green (V6.3)
 - [x] paging/VMM, heap, virtio-blk, snapshot/ELF flipped in order (V6.4)
 - [x] P1a 5/5 green, published (V6.5)
+- [x] P1b 4+2 green, validated on stage3-p1b (V6.5, 2026-11-30)
 - [x] M4 specified + tested (V6.5)
 - [ ] Exit gate → `.zigversion` flip on `main` (V6.6)
 

@@ -255,13 +255,19 @@ the language makes the decision visible.
 
 ### 4.3 Error handling
 
-> **Status: P1a enforced on `exp/p1a-toolchain` (2026-11-28); error-model
-> divergence still open, P1b design.**
+> **Status: P1a + P1b enforced on `main` (P1b green 2026-11-30 on
+> validated stage3-p1b + full `test-cases` green, consumer gate on Zinux
+> `exp/p1a-consumer` with no regressions); error-model
+> divergence still open (DMA checker + cancel integration stay P1b-design
+> for the checker, host-tested on the M4 registry).**
 > P1a implements owned-resource checking on error/`defer` paths for plain
 > identifiers (5 locked cases + defer negative side, green on validated
 > stage3-p1 + full `test-cases` green, consumer smoke on Zinux
-> `exp/p1a-consumer` with no regressions). No divergence from Zig's error
-> model itself is defined here yet — P1a checks paths, it does not change
+> `exp/p1a-consumer` with no regressions). P1b adds disjoint field
+> chains, field-`=` clearing, index/slice hard overlap errors and
+> field-assign-borrowed/moved errors (6 files, green on validated
+> stage3-p1b). No divergence from Zig's error
+> model itself is defined here yet — P1a/P1b check paths, they do not change
 > error semantics.
 
 Error handling must remain explicit and suitable for freestanding systems software.
@@ -498,7 +504,7 @@ Every entry should explain:
 |---|------|--------|--------------------|--------|-------|
 | V-1 | Opt-in `vaino` module | **current** (v1) | Versioned `vaino` module (`libs/vaino.zig` in Zinux): capability `Rights` mask constants + `toMask`/`fromMask`/`narrow` helpers, MMIO `packed struct` + `volatile` read/write patterns, `vaino-version` stamp + `build -Dvaino` flag. Only active via explicit `@import("vaino")`; default build has no language change. | Centralize `@bitCast` conversions in one audited place ahead of the 0.17 `@bitCast` semantic change; reduce repetition without implicit semantics. | Zinux `tests/host/vaino_test.zig` (host) + kernel freestanding compile via `@import("vaino")` in `kernel/main.zig`; QEMU boot unchanged (default `-Dvaino=false`). |
 | V-2 | Ownership / borrow / `vaara` (M2: M2a + M2b-i + M2b-ii) | **current** (main) | Contextual `vaara "reason" {}` (M2a; identifier + string + block, no new reserved keyword): `vaara_block` AST node → ZIR `vaara_block` → Sema `in_vaara` scope. With `-fvaara-strict` (per-module opt-in, never inherited by dependencies), `@ptrFromInt`, `@ptrCast` (all forms incl. extended), and function-scope `asm` outside a block are compile errors. Contextual `lainaa x` / `lainaa mut x` (M2b-i, always on — triggered by the syntax itself, no flag): lexical borrow checking in AstGen (exclusivity, no escape via `return`/globals, no reassign-while-borrowed, `mut`-of-`const` / non-local / `comptime` guards); lowers exactly like `&x`. Contextual `luovuta x` (M2b-ii, always on): explicit move marking the binding moved-from; later uses, double moves, and moves-while-borrowed are errors; plain `=` reinitializes; `return luovuta x` transfers; identity lowering. No new ZIR tags anywhere (`Zir.Inst.Tag` is a full `enum(u8)`). All three constructs are valid as statements; ZON rejects all three; `zig fmt` renders all three. | Make the ~10 kernel dangerous sites visible and machine-checked (M1 lint becomes M2 errors); ownership transfers (PMM→VMM→driver) become recorded moves and borrows become lexically checked; `std`/deps stay non-strict under `vaara` so gradual module-at-a-time migration (M3) is possible. Finnish keywords, no English aliases in v1. | `vaara_block_ok` + 3 vaara negatives; `lainaa_ok` + 8 lainaa negatives; `luovuta_ok` + 4 luovuta negatives (all green on LLVM stage3 `0.16.0-dev.36`); full `test-cases` suite green (no regressions). Re-validated 2026-11-28 on self-built stage3-A (`0.16.0-dev.16+3ecb5a87c`) + HEAD (`0.16.0-dev.48+93fc6d4ea`): 18/18 M2 checks by direct compile, full `test-cases` green. |
-| V-3 | P1a error-path enforcement | **current** (`main`; enforcement code merged, P1b still design) | `try` and `return error` are error exits: a live `mut` borrow across either is an error (`note: borrow is live here`); dead/shared borrows pass. `luovuta` accepts field-access chains rooted at a local (`luovuta a.x` marks whole `a` moved-from, conservative until P1b); other non-identifier operands still rejected. No new syntax/tags/keywords; checking lives in AstGen on existing nodes (same constraints as M2). | Error/defer paths are where owned resources leak or dangle; P1a closes the M2 gap (M2 is path-insensitive) for the 5 locked cases without flow analysis. | `p1_error_path_use_after_move`, `p1_error_path_borrow_live`, `p1_defer_ordering_ok` (+ `p1_defer_use_after_move` negative side), `p1_vaara_no_escape`, `p1_partial_move_whole_use` (6 files, all green on LLVM stage3-p1 `0.16.0-dev.48+93fc6d4ea` + full `test-cases` 3319/3474, 0 failed) + consumer smoke on Zinux `exp/p1a-consumer` (host 634/634, kernel build, QEMU smoke/boot, no regressions). |
+| V-3 | P1a error-path + P1b disjoint/index/slice enforcement | **current** (`main`: P1a merged earlier, P1b merged with stage3-p1b validation) | `try` and `return error` are error exits: a live `mut` borrow across either is an error (`note: borrow is live here`); dead/shared borrows pass. `luovuta` accepts field-access chains rooted at a local (`luovuta a.x` marks whole `a` moved-from, conservative until P1b); other non-identifier operands still rejected. No new syntax/tags/keywords; checking lives in AstGen on existing nodes (same constraints as M2). | Error/defer paths are where owned resources leak or dangle; P1a closes the M2 gap (M2 is path-insensitive) for the 5 locked cases without flow analysis. | `p1_error_path_use_after_move`, `p1_error_path_borrow_live`, `p1_defer_ordering_ok` (+ `p1_defer_use_after_move` negative side), `p1_vaara_no_escape`, `p1_partial_move_whole_use` (6 files, all green on LLVM stage3-p1 `0.16.0-dev.48+93fc6d4ea` + full `test-cases` 3319/3474, 0 failed) + consumer smoke on Zinux `exp/p1a-consumer` (host 634/634, kernel build, QEMU smoke/boot, no regressions). |
 
 ### Adopted from Zig 0.17+
 

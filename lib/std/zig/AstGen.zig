@@ -67,9 +67,16 @@ lainaa_handles: std.AutoHashMapUnmanaged(Ast.TokenIndex, Ast.TokenIndex) = .empt
 /// Owner decl token -> `luovuta` site node (moved-from bindings, M2b-ii).
 /// Cleared by plain `=` reinitialization.
 lainaa_moved: std.AutoHashMapUnmanaged(Ast.TokenIndex, Ast.Node.Index) = .empty,
+/// Owner decl token -> moved-from field chains (P1b disjoint moves).
+/// Plain-identifier moves stay in `lainaa_moved`; cleared together with it.
+lainaa_moved_chains: std.AutoHashMapUnmanaged(Ast.TokenIndex, std.ArrayListUnmanaged(LainaaChain)) = .empty,
 /// Guard counter: while >0, identifier-use checking is skipped (the
 /// operand of `lainaa`/`luovuta` itself is being lowered).
 lainaa_marker_guard: u32 = 0,
+/// Guard counter: while >0, path-agnostic chain scans in identifier uses
+/// are skipped (an enclosing field access already checked the full path).
+/// Whole-map, borrow, and index checks are unaffected.
+lainaa_path_guard: u32 = 0,
 /// Used for temporary storage when building payloads.
 scratch: std.ArrayList(u32) = .empty,
 /// Whenever a `ref` instruction is needed, it is created and saved in this
@@ -662,6 +669,15 @@ const LainaaBorrow = struct {
     is_mut: bool,
 };
 
+/// V├ñin├Âlang V-2 P1b: a moved-from field chain (`luovuta a.x.y`).
+/// Plain-identifier moves keep using `lainaa_moved`; chains live here.
+const LainaaChain = struct {
+    /// The `luovuta` site node, for error notes.
+    node: Ast.Node.Index,
+    /// Field-name tokens from the root outward (`a.x.y` -> [x, y]).
+    fields: []const Ast.TokenIndex,
+};
+
 /// Result of resolving a borrow-related identifier to a local binding.
 const LainaaTarget = union(enum) {
     /// A function-local binding (its scope node).
@@ -957,10 +973,83 @@ fn lainaaCheckAssign(
                         }
                         // Plain `=` gives the binding a fresh value: it is
                         // no longer moved-from. Compound assigns read first.
-                        if (is_reinit) _ = astgen.lainaa_moved.remove(owner_token);
+                        // P1b: whole reinit also clears all field chains.
+                        if (is_reinit) {
+                            _ = astgen.lainaa_moved.remove(owner_token);
+                            _ = astgen.lainaa_moved_chains.remove(owner_token);
+                        }
                     }
                 },
                 .nonlocal, .undeclared => {},
+            }
+        }
+    }
+    // P1b: index/slice LHS obeys the same borrow rule as plain `=`
+    // (M2): assigning through a live borrow is an error, shared or mut.
+    if (tree.nodeTag(lhs_node) == .array_access or tree.nodeTag(lhs_node) == .slice or
+        tree.nodeTag(lhs_node) == .slice_open or tree.nodeTag(lhs_node) == .slice_sentinel)
+    {
+        // Root binding (fields, if any, don't matter: borrows claim the whole owner).
+        if (try lainaaRootBinding(gz, scope, lhs_node)) |rb| {
+            if (astgen.lainaa_borrows.get(rb.owner_token)) |list| {
+                for (list.items) |existing| {
+                    if (!lainaaIsLiveAt(tree, existing.boundary, infix_node)) continue;
+                    const oname = tree.tokenSlice(rb.owner_token);
+                    return astgen.failTokNotes(tree.nodeMainToken(lhs_node), "cannot assign to borrowed variable '{s}'", .{oname}, &.{
+                        try astgen.errNoteNode(existing.node, "borrow is live here", .{}),
+                    });
+                }
+            }
+        }
+    }
+    // P1b reinit rule: plain `a.b... = ...` clears moved-from chains at or
+    // under the assigned path (whole `=` above clears everything).
+    // Writing into a whole-moved binding is a use-after-move error.
+    // Any assign through a live borrow errors (M2 rule, all field/index LHS).
+    if (tree.nodeTag(lhs_node) == .field_access or tree.nodeTag(lhs_node) == .array_access or
+        tree.nodeTag(lhs_node) == .slice or tree.nodeTag(lhs_node) == .slice_open or
+        tree.nodeTag(lhs_node) == .slice_sentinel)
+    {
+        if (try lainaaRootBinding(gz, scope, lhs_node)) |rb| {
+            if (astgen.lainaa_borrows.get(rb.owner_token)) |list| {
+                for (list.items) |existing| {
+                    if (!lainaaIsLiveAt(tree, existing.boundary, infix_node)) continue;
+                    const oname = tree.tokenSlice(rb.owner_token);
+                    // Stable column: leaf field identifier when the path
+                    // names fields, else the access operator token.
+                    const err_tok = if (rb.fields) |fields| fields[fields.len - 1] else tree.nodeMainToken(lhs_node);
+                    return astgen.failTokNotes(err_tok, "cannot assign to borrowed variable '{s}'", .{oname}, &.{
+                        try astgen.errNoteNode(existing.node, "borrow is live here", .{}),
+                    });
+                }
+            }
+        }
+    }
+    if (is_reinit) {
+        if (try lainaaRootBinding(gz, scope, lhs_node)) |rb| {
+            if (rb.fields) |fields| {
+                if (astgen.lainaa_moved.get(rb.owner_token) != null) {
+                    const name = try lainaaPathName(astgen, tree, rb.owner_token, fields);
+                    return astgen.failTokNotes(fields[fields.len - 1], "use after move of '{s}'", .{name}, &.{
+                        try astgen.errNoteNode(astgen.lainaa_moved.get(rb.owner_token).?, "moved here", .{}),
+                    });
+                }
+                if (astgen.lainaa_moved_chains.getPtr(rb.owner_token)) |list| {
+                    var kept: usize = 0;
+                    for (list.items) |existing| {
+                        // Keep chains that neither equal the assigned path
+                        // nor extend under it; drop the rest.
+                        if (lainaaChainsOverlap(existing.fields, fields) and
+                            (existing.fields.len >= fields.len))
+                        {
+                            continue;
+                        }
+                        list.items[kept] = existing;
+                        kept += 1;
+                    }
+                    list.items.len = kept;
+                    if (kept == 0) _ = astgen.lainaa_moved_chains.remove(rb.owner_token);
+                }
             }
         }
     }
@@ -1052,24 +1141,180 @@ fn lainaaCheckErrorExit(
     }
 }
 
-/// P1a: root identifier of a `luovuta` operand: a plain identifier or a
-/// field-access chain rooted at one (`a`, `a.x`, `a.x.y`). Anything else
-/// (calls, indexing, ...) is out of scope until P1b.
-fn luovutaRootIdent(tree: *const Ast, operand_node: Ast.Node.Index) ?Ast.Node.Index {
+/// P1b: field-name chain of a field access, root outward (`a.x.y` ->
+/// root `a`, fields [x, y]). Returns null when not rooted at a plain
+/// identifier (calls, indexing, slices are out of scope).
+const LainaaPath = struct {
+    root: Ast.Node.Index,
+    fields: []const Ast.TokenIndex,
+};
+
+fn luovutaFieldPath(
+    tree: *const Ast,
+    arena: std.mem.Allocator,
+    operand_node: Ast.Node.Index,
+) !?LainaaPath {
     var node = operand_node;
+    var rev: std.ArrayListUnmanaged(Ast.TokenIndex) = .empty;
+    defer rev.deinit(arena);
     while (true) {
         switch (tree.nodeTag(node)) {
-            .identifier => return node,
-            .field_access => node = tree.nodeData(node).node_and_token[0],
+            .identifier => {
+                const fields = try arena.dupe(Ast.TokenIndex, rev.items);
+                // Reverse to root-outward order.
+                std.mem.reverse(Ast.TokenIndex, fields);
+                return .{ .root = node, .fields = fields };
+            },
+            .field_access => {
+                const object_node, const field_ident = tree.nodeData(node).node_and_token;
+                try rev.append(arena, field_ident);
+                node = object_node;
+            },
             else => return null,
         }
     }
 }
 
+/// P1b: dotted name of a path for diagnostics (`a`, `a.x`, `a.x.y`).
+fn lainaaPathName(
+    astgen: *AstGen,
+    tree: *const Ast,
+    root_token: Ast.TokenIndex,
+    fields: []const Ast.TokenIndex,
+) ![]const u8 {
+    const root_slice = tree.tokenSlice(root_token);
+    var len: usize = root_slice.len;
+    for (fields) |f| len += 1 + tree.tokenSlice(f).len;
+    const buf = try astgen.arena.alloc(u8, len);
+    @memcpy(buf[0..root_slice.len], root_slice);
+    var pos: usize = root_slice.len;
+    for (fields) |f| {
+        const fs = tree.tokenSlice(f);
+        buf[pos] = '.';
+        @memcpy(buf[pos + 1 ..][0..fs.len], fs);
+        pos += 1 + fs.len;
+    }
+    return buf;
+}
 
-/// Error if the binding is marked moved-from (M2b-ii use after move).
-/// Skipped while lowering a marker operand itself, and when the file
-/// contains no borrow/move syntax at all.
+/// P1b: true iff two field chains overlap (one is a prefix of the other,
+/// including equal; an empty chain overlaps everything).
+fn lainaaChainsOverlap(a: []const Ast.TokenIndex, b: []const Ast.TokenIndex) bool {
+    const n = @min(a.len, b.len);
+    return std.mem.eql(Ast.TokenIndex, a[0..n], b[0..n]);
+}
+
+/// P1b: resolve any expression to its root local binding, descending
+/// through field/index/slice/grouped nodes. Returns null when the root
+/// is not a plain local identifier (out of scope, left unchecked).
+/// Also returns the field-name chain when the descent passes only
+/// through field accesses (for move/use checking); null chain means
+/// an index/slice boundary was crossed (whole-owner rules apply).
+fn lainaaRootBinding(
+    gz: *GenZir,
+    scope: *Scope,
+    node: Ast.Node.Index,
+) !?struct {
+    owner: *Scope,
+    owner_token: Ast.TokenIndex,
+    fields: ?[]const Ast.TokenIndex,
+} {
+    const astgen = gz.astgen;
+    const tree = astgen.tree;
+    var cur = node;
+    var rev: std.ArrayListUnmanaged(Ast.TokenIndex) = .empty;
+    defer rev.deinit(astgen.arena);
+    var clean = true;
+    while (true) {
+        switch (tree.nodeTag(cur)) {
+            .identifier => {
+                const ident_token = tree.nodeMainToken(cur);
+                const owner = switch (try lainaaResolve(gz, scope, ident_token)) {
+                    .local => |s| s,
+                    .nonlocal, .undeclared => return null,
+                };
+                const owner_token = lainaaDeclToken(owner) orelse return null;
+                if (!clean) return .{ .owner = owner, .owner_token = owner_token, .fields = null };
+                const fields = try astgen.arena.dupe(Ast.TokenIndex, rev.items);
+                std.mem.reverse(Ast.TokenIndex, fields);
+                return .{ .owner = owner, .owner_token = owner_token, .fields = fields };
+            },
+            .field_access => {
+                const object_node, const field_ident = tree.nodeData(cur).node_and_token;
+                try rev.append(astgen.arena, field_ident);
+                cur = object_node;
+            },
+            .array_access => {
+                clean = false;
+                cur = tree.nodeData(cur).node_and_node[0];
+            },
+            .grouped_expression => {
+                cur = tree.nodeData(cur).node_and_token[0];
+            },
+            .slice, .slice_open, .slice_sentinel => {
+                const full = tree.fullSlice(cur).?;
+                clean = false;
+                cur = full.ast.sliced;
+            },
+            else => return null,
+        }
+    }
+}
+
+/// P1b: error if a field path conflicts with a moved-from chain:
+/// same chain, or either is a prefix of the other (whole use after
+/// partial move, subpath use after whole move, overlapping moves).
+fn lainaaCheckUseChain(
+    gz: *GenZir,
+    owner_token: Ast.TokenIndex,
+    fields: []const Ast.TokenIndex,
+    use_node: Ast.Node.Index,
+) !void {
+    const astgen = gz.astgen;
+    if (!astgen.lainaa_seen) return;
+    if (astgen.lainaa_marker_guard != 0) return;
+    const tree = astgen.tree;
+    const list = astgen.lainaa_moved_chains.get(owner_token) orelse return;
+    for (list.items) |existing| {
+        if (!lainaaChainsOverlap(existing.fields, fields)) continue;
+        const name = try lainaaPathName(astgen, tree, owner_token, fields);
+        return astgen.failNodeNotes(use_node, "use after move of '{s}'", .{name}, &.{
+            try astgen.errNoteNode(existing.node, "moved here", .{}),
+        });
+    }
+}
+
+/// P1b: error if creating a new path conflicts with a live borrow.
+/// Mirrors M2's two rules: a potentially-mutating path (`only_mut=false`,
+/// e.g. slices and mutable addresses) conflicts with ANY live borrow;
+/// a read-only path (`only_mut=true`, e.g. `&buf[i]` as `*const`)
+/// conflicts only with a live `mut` borrow. Plain loads need no check.
+fn lainaaCheckBorrowLive(
+    gz: *GenZir,
+    owner_token: Ast.TokenIndex,
+    node: Ast.Node.Index,
+    comptime msg: []const u8,
+    only_mut: bool,
+) !void {
+    const astgen = gz.astgen;
+    const tree = astgen.tree;
+    const list = astgen.lainaa_borrows.get(owner_token) orelse return;
+    for (list.items) |existing| {
+        if (only_mut and !existing.is_mut) continue;
+        if (!lainaaIsLiveAt(tree, existing.boundary, node)) continue;
+        const name = tree.tokenSlice(owner_token);
+        return astgen.failNodeNotes(node, msg, .{name}, &.{
+            try astgen.errNoteNode(existing.node, "borrow is live here", .{}),
+        });
+    }
+}
+
+/// Error if the binding is marked moved-from (M2b-ii use after move),
+/// or if plain use hits any moved-from field chain (P1b: whole use of a
+/// partially-moved binding errors). Skipped while lowering a marker
+/// operand itself, and when the file contains no borrow/move syntax.
+/// NOTE: bases of field accesses are guarded by the fieldAccess hook
+/// below (which checks the full path); this fires for plain uses.
 fn lainaaCheckUse(
     gz: *GenZir,
     owner_token: Ast.TokenIndex,
@@ -1079,11 +1324,23 @@ fn lainaaCheckUse(
     if (!astgen.lainaa_seen) return;
     if (astgen.lainaa_marker_guard != 0) return;
     const tree = astgen.tree;
-    const move_node = astgen.lainaa_moved.get(owner_token) orelse return;
-    const name = tree.tokenSlice(owner_token);
-    return astgen.failNodeNotes(ident, "use after move of '{s}'", .{name}, &.{
-        try astgen.errNoteNode(move_node, "moved here", .{}),
-    });
+    if (astgen.lainaa_moved.get(owner_token)) |move_node| {
+        const name = tree.tokenSlice(owner_token);
+        return astgen.failNodeNotes(ident, "use after move of '{s}'", .{name}, &.{
+            try astgen.errNoteNode(move_node, "moved here", .{}),
+        });
+    }
+    // Path-agnostic chain scan: skipped under a field-access hook (which
+    // checked the full path already). Whole-map above always applies.
+    if (astgen.lainaa_path_guard != 0) return;
+    if (astgen.lainaa_moved_chains.get(owner_token)) |list| {
+        if (list.items.len != 0) {
+            const name = tree.tokenSlice(owner_token);
+            return astgen.failNodeNotes(ident, "use after move of '{s}'", .{name}, &.{
+                try astgen.errNoteNode(list.items[0].node, "moved here", .{}),
+            });
+        }
+    }
 }
 
 /// Lower `luovuta x`: check the move, then evaluate the operand as-is
@@ -1101,13 +1358,14 @@ fn genLuovuta(
         return astgen.failNode(node, "luovuta in comptime expressions is not supported", .{});
     }
     const operand_node = tree.nodeData(node).node;
-    // P1a: `luovuta a.x` marks the whole root `a` moved-from (conservative:
-    // no disjointness until P1b). Anything that is not a plain identifier
-    // or a field-access chain rooted at one still errors.
-    const root_ident = luovutaRootIdent(tree, operand_node) orelse {
+    // P1b: plain `luovuta a` marks the whole root moved-from; `luovuta a.x`
+    // marks only the `a.x` chain (disjoint siblings stay usable). Anything
+    // that is not a plain identifier or a field-access chain rooted at one
+    // still errors.
+    const path = (try luovutaFieldPath(tree, astgen.arena, operand_node)) orelse {
         return astgen.failNode(operand_node, "luovuta operand must be a local variable", .{});
     };
-    const ident_token = tree.nodeMainToken(root_ident);
+    const ident_token = tree.nodeMainToken(path.root);
     const owner_token = switch (try lainaaResolve(gz, scope, ident_token)) {
         .local => |owner| lainaaDeclToken(owner) orelse return astgen.failTok(
             ident_token,
@@ -1124,13 +1382,35 @@ fn genLuovuta(
             return expr(gz, scope, ri, operand_node);
         },
     };
-    if (astgen.lainaa_moved.get(owner_token)) |prev| {
-        const name = tree.tokenSlice(owner_token);
-        return astgen.failNodeNotes(node, "double move of '{s}'", .{name}, &.{
-            try astgen.errNoteNode(prev, "already moved here", .{}),
-        });
+    if (path.fields.len == 0) {
+        // Whole move: the binding is gone; any marked chain under it dies too.
+        if (astgen.lainaa_moved.get(owner_token)) |prev| {
+            const name = tree.tokenSlice(owner_token);
+            return astgen.failNodeNotes(node, "double move of '{s}'", .{name}, &.{
+                try astgen.errNoteNode(prev, "already moved here", .{}),
+            });
+        }
+        _ = astgen.lainaa_moved_chains.remove(owner_token);
+    } else {
+        // Partial move: the whole binding must still be owned ...
+        if (astgen.lainaa_moved.get(owner_token)) |prev| {
+            const name = tree.tokenSlice(owner_token);
+            return astgen.failNodeNotes(node, "use after move of '{s}'", .{name}, &.{
+                try astgen.errNoteNode(prev, "moved here", .{}),
+            });
+        }
+        // ... and the chain must not overlap an already-moved chain.
+        if (astgen.lainaa_moved_chains.get(owner_token)) |list| {
+            for (list.items) |existing| {
+                if (!lainaaChainsOverlap(existing.fields, path.fields)) continue;
+                const name = try lainaaPathName(astgen, tree, owner_token, path.fields);
+                return astgen.failNodeNotes(node, "double move of '{s}'", .{name}, &.{
+                    try astgen.errNoteNode(existing.node, "already moved here", .{}),
+                });
+            }
+        }
     }
-    // Moving with live borrows would dangle them.
+    // Moving with live borrows would dangle them (borrows claim the whole owner).
     if (astgen.lainaa_borrows.get(owner_token)) |list| {
         for (list.items) |existing| {
             if (!lainaaIsLiveAt(tree, existing.boundary, node)) continue;
@@ -1140,7 +1420,13 @@ fn genLuovuta(
             });
         }
     }
-    try astgen.lainaa_moved.put(astgen.arena, owner_token, node);
+    if (path.fields.len == 0) {
+        try astgen.lainaa_moved.put(astgen.arena, owner_token, node);
+    } else {
+        const gop = try astgen.lainaa_moved_chains.getOrPut(astgen.arena, owner_token);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        try gop.value_ptr.append(astgen.arena, .{ .node = node, .fields = path.fields });
+    }
     astgen.lainaa_marker_guard += 1;
     defer astgen.lainaa_marker_guard -= 1;
     return expr(gz, scope, ri, operand_node);
@@ -1396,6 +1682,19 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
         .slice,
         .slice_sentinel,
         => {
+            // V├ñin├Âlang V-2 P1b: a slice is a mutable-capable view, so
+            // slicing under a live borrow conflicts (like M2 reassign).
+            // Skipped while lowering a marker operand itself.
+            {
+                const ag = gz.astgen;
+                if (ag.lainaa_seen and ag.lainaa_marker_guard == 0) {
+                    const stree = ag.tree;
+                    const sfull = stree.fullSlice(node).?;
+                    if (try lainaaRootBinding(gz, scope, sfull.ast.sliced)) |rb| {
+                        try lainaaCheckBorrowLive(gz, rb.owner_token, node, "cannot borrow slice of borrowed variable '{s}'", false);
+                    }
+                }
+            }
             const full = tree.fullSlice(node).?;
             if (full.ast.end != .none and
                 tree.nodeTag(full.ast.sliced) == .slice_open and
@@ -6626,6 +6925,53 @@ fn fieldAccess(
     ri: ResultInfo,
     node: Ast.Node.Index,
 ) InnerError!Zir.Inst.Ref {
+    // V├ñin├Âlang V-2 P1b: check the full path. Whole-marked roots error
+    // on any subpath use; disjoint chains pass; index-crossed paths are
+    // conservative (any chain on the owner conflicts). Runs for rvalues
+    // and for assignment LHS alike: the assign path clears first
+    // (lainaaCheckAssign runs before lowering), so a cleared path never
+    // errors here. Nested field accesses are skipped (path_guard): the
+    // outermost check is a superset of any inner check. Borrow/index
+    // checks are unaffected by the guard. Skipped while lowering a
+    // marker operand itself.
+    var path_guarded = false;
+    defer {
+        if (path_guarded) gz.astgen.lainaa_path_guard -= 1;
+    }
+    {
+        const astgen = gz.astgen;
+        if (astgen.lainaa_seen and astgen.lainaa_marker_guard == 0 and astgen.lainaa_path_guard == 0) {
+            const tree = astgen.tree;
+            if (try lainaaRootBinding(gz, scope, node)) |rb| {
+                if (astgen.lainaa_moved.get(rb.owner_token)) |move_node| {
+                    // Whole-moved root: any subpath use names the root
+                    // (the binding as a whole moved ÔÇö same as P1a).
+                    const name = tree.tokenSlice(rb.owner_token);
+                    return astgen.failNodeNotes(node, "use after move of '{s}'", .{name}, &.{
+                        try astgen.errNoteNode(move_node, "moved here", .{}),
+                    });
+                }
+                if (rb.fields) |fields| {
+                    if (fields.len != 0) {
+                        try lainaaCheckUseChain(gz, rb.owner_token, fields, node);
+                    }
+                } else {
+                    // Index-crossed path: any chain on the owner conflicts
+                    // (never disjoint through an index ÔÇö P1b rule).
+                    if (astgen.lainaa_moved_chains.get(rb.owner_token)) |list| {
+                        if (list.items.len != 0) {
+                            const name = tree.tokenSlice(rb.owner_token);
+                            return astgen.failNodeNotes(node, "use after move of '{s}'", .{name}, &.{
+                                try astgen.errNoteNode(list.items[0].node, "moved here", .{}),
+                            });
+                        }
+                    }
+                }
+                astgen.lainaa_path_guard += 1;
+                path_guarded = true;
+            }
+        }
+    }
     switch (ri.rl) {
         .ref, .ref_coerced_ty => return addFieldAccess(.field_ptr, gz, scope, .{ .rl = .ref }, node),
         .ref_const => return addFieldAccess(.field_ptr, gz, scope, .{ .rl = .ref_const }, node),
@@ -6666,6 +7012,31 @@ fn arrayAccess(
     node: Ast.Node.Index,
 ) InnerError!Zir.Inst.Ref {
     const tree = gz.astgen.tree;
+    // V├ñin├Âlang V-2 P1b: index write positions (LHS via lvalExpr, and
+    // address-taken `.ref` uses) conflict with a live borrow on the root
+    // owner, like M2's plain-assign rule. Loads are plain uses (allowed).
+    // Skipped while lowering a marker operand itself.
+    switch (ri.rl) {
+        .ref, .ref_coerced_ty => {
+            const astgen = gz.astgen;
+            if (astgen.lainaa_seen and astgen.lainaa_marker_guard == 0) {
+                const lhs_node, _ = tree.nodeData(node).node_and_node;
+                if (try lainaaRootBinding(gz, scope, lhs_node)) |rb| {
+                    try lainaaCheckBorrowLive(gz, rb.owner_token, node, "cannot borrow element of borrowed variable '{s}'", false);
+                }
+            }
+        },
+        .ref_const => {
+            const astgen = gz.astgen;
+            if (astgen.lainaa_seen and astgen.lainaa_marker_guard == 0) {
+                const lhs_node, _ = tree.nodeData(node).node_and_node;
+                if (try lainaaRootBinding(gz, scope, lhs_node)) |rb| {
+                    try lainaaCheckBorrowLive(gz, rb.owner_token, node, "cannot borrow element of mutably borrowed variable '{s}'", true);
+                }
+            }
+        },
+        else => {},
+    }
     switch (ri.rl) {
         .ref, .ref_coerced_ty => {
             const lhs_node, const rhs_node = tree.nodeData(node).node_and_node;
