@@ -37,8 +37,7 @@ before "fixing" one.
   - `lainaa x` / `lainaa mut x` — borrow. **Always on**, triggered by the
     syntax itself, no flag. Lowers exactly like `&x`.
   - `luovuta x` — explicit move. **Always on**, identity lowering.
-  - **V-3** (P1a error paths — ENFORCED on `exp/p1a-toolchain`, not yet on
-    `main`): `try` / `return error` with a live `mut` borrow is an error;
+  - **V-3** (P1a error paths — ENFORCED on `main`: P1a commits are ancestors of `main`; P1b still design): `try` / `return error` with a live `mut` borrow is an error;
     `luovuta a.x` marks whole `a` moved-from. Same constraints as M2
     (existing nodes, contextual spellings, empirical columns).
   - All three are **contextual, not keywords**: `lainaa(x)` is still a

@@ -588,14 +588,14 @@ fn f() !*u8 {
 }
 ```
 
-Illustrative index-overlap sketch (not a test file):
+Illustrative index-overlap sketch (P1b spec 2026-11-28: hard error, no `vaara` waiver — restructure instead; not a test file until a consumer case appears):
 
 ```text
 // p1_index_overlap_reject (planned negative, P1b): runtime index never disjoint
 fn g(i: usize) void {
     var buf: [8]u8 = .{...};
     const m = lainaa mut buf; // mut borrow of whole buffer live
-    buf[i] = 1;               // error: may overlap live mut borrow; requires vaara
+    buf[i] = 1;               // error: may overlap live mut borrow; end the borrow, copy, or use a disjoint field path
     _ = m;
 }
 // p1_partial_move_disjoint_ok (planned positive, P1b): field chains may be disjoint
@@ -612,7 +612,9 @@ Ownership transfer to a device must be explicit and reversible:
 -   Panic/abort with in-flight DMA: no normal cleanup is promised; the design must state which regions are fenced, quiesced, or left to reset, and what the next boot may assume.
 -   The type checker alone cannot verify device behaviour; the language makes the transfer points explicit and testable, hardware/IOMMU procedures enforce the rest.
 
-Illustrative DMA sketch (not a test file):
+Illustrative DMA sketch (P1b spec 2026-11-28; checker waits for a
+single-buffer consumer — ring/packet drivers stay registry-only, see
+P1b spec status below; not a test file):
 
 ```text
 // p1_dma_use_while_device_owns (planned negative, P1b)
@@ -621,9 +623,11 @@ fn submit(buf: []u8) void {
     buf[0] = 1;            // error: CPU access while device-owned
     _ = buf;
 }
-// Allowed only with explicit scope + rights proof (still design):
+// Only exception: audited vaara override (dma-reason + owner + ledger row,
+// rights basis stated; checker enforces the marker, human audits the claim):
 // vaara "dma-reg, owner: drv" { volatile_write(dev.reg, 1); }
-// Capability/rights check stays active inside vaara; vaara never grants authority.
+// Capability/rights check stays active inside vaara; vaara never grants authority,
+// and never waives core (P1a/M2) checks.
 ```
 
 ### Planned exit-path test matrix (P1a implemented 2026-11-28 on
@@ -645,8 +649,8 @@ what "Priority 1 done" must cover:
 | `p1_partial_move_whole_use` | P1a | negative | whole use of `a` after `luovuta a.x` errors until reinit (conservative: whole treated moved-from) |
 | `p1_partial_move_disjoint_ok` | P1b | positive | `luovuta a.x` + use of `a.y` compiles (disjoint provable) |
 | `p1_partial_move_reinit_ok` | P1b | positive | whole `=` on parent clears marks; whole use compiles |
-| `p1_index_overlap_reject` | P1b | negative | `buf[i]` vs. live `mut` borrow of `buf` errors or requires `vaara` |
-| `p1_dma_use_while_device_owns` | P1b | negative | CPU access during device ownership errors or requires `vaara` + rights proof |
+| `p1_index_overlap_reject` | P1b | negative | `buf[i]` vs. live `mut` borrow of `buf` errors; hard error, `vaara` does not waive it (restructure: end borrow, copy, or disjoint field path) |
+| `p1_dma_use_while_device_owns` | P1b | negative | CPU access during device ownership errors; only exception is an audited `vaara` override (dma-reason + owner + ledger row, rights proof) — checker enforces the marker, human audits the claim |
 | `p1_cancel_owner_defined` | P1b | integration | cancellation test proves single owner after timeout (host + QEMU, not just compile) |
 
 P1a is the minimal enforceable core: plain-identifier lexical
@@ -672,15 +676,57 @@ soft-float + aarch64, no QEMU boot required) were used as supporting
 evidence. P1a published as stage3-p1 (`Vainolang` pin doc in Zinux
 `exp/p1a-consumer`).
 
-P1b done summary (starts only after P1a gate passes):
+P1b done summary (starts only after P1a gate passes — gate passed 2026-11-28, spec below is the P1b work product; implementation waits for consumer cases):
 
 | P1b case | Done when |
 |---|---|
 | `partial_move_disjoint_ok` | `a.x`/`a.y` disjoint iff provable from syntax; otherwise whole-`a` rule stays |
 | `partial_move_reinit_ok` | field-`=` clears only that chain; parent-`=` clears all; whole use then compiles |
-| `index_overlap_reject` | runtime index/slice never disjoint; overlap errors or requires `vaara` |
-| `dma_use_while_device_owns` | CPU access in `device-owned` errors; `vaara` + rights proof is the only exception path |
+| `index_overlap_reject` | runtime index/slice never disjoint; overlap is a hard error (`vaara` does not waive — restructure) |
+| `dma_use_while_device_owns` | CPU access in `device-owned` errors; only exception is the audited `vaara` override (dma-reason + owner + ledger row) |
 | `cancel_owner_defined` | single winner + sync by winner proven on host model and QEMU; no double return |
+
+### P1b spec status (2026-11-28, design — implementation deferred)
+
+Specified now, from consumer evidence (Zinux `exp/p1a-consumer`):
+
+- **Recognition contract.** The P1b checker will recognize transfer calls
+  by path — `dma_own.lendDma` / `armDma` / `reclaimDma` (all 4 in-tree DMA
+  sites use exactly this path; import must keep the name). It tracks the
+  *buffer binding* named at the handoff call. Current `lendDma(phys, ...)`
+  names only the address, so in-tree lends are registry-only (no checkable
+  binding). The checkable shape is a future handoff API that names the
+  buffer (`lendBuf`-style; specified when the first single-buffer consumer
+  appears — no dead API added now).
+- **Override doctrine.** Core checks (P1a/M2: no use-after-move, no escape,
+  no exclusivity violation) have NO override, ever. P1b device-state rules
+  have exactly one: an audited `vaara` override — reason starting with the
+  `dma-` marker + owner + ledger row, plus a stated rights basis; the
+  checker enforces the marker format, a human audits the claim. `vaara`
+  never waives core checks.
+- **Ring/packet drivers are out of P1b lexical scope, by evidence, not by
+  oversight.** virtio-blk/net write descriptor rings and TX/RX buffers per
+  packet *during* device ownership by design (`avail.ring[0]`, `tx_virt[i]`,
+  `rx_virt[id][...]`). A lexical rule would fire on every operation with no
+  precision (rings need runtime-index reasoning = P2). Those paths stay
+  under registry bookkeeping + `vaara` discipline + IOMMU procedures.
+  The P1b DMA rule covers single-buffer transactions (lend → bounded use
+  → reclaim), for which no in-tree consumer exists yet.
+- **Index overlap is a hard error (no `vaara` waiver).** Indexing is
+  pervasive in-tree with zero borrow interaction today, so the rule is
+  preventive: any indexed write under a live `mut` borrow of the same
+  buffer errors; the way out is restructuring (end the borrow, copy, or
+  use a disjoint field path) — never a waiver, since there is no external
+  fact to attest. Implement when a borrow+index case appears.
+- **Disjoint fields + reinit: specified, implement on consumer case.**
+  Rule and pseudocode (chain marks, parent/field clear) are locked above;
+  no in-tree case needs them (PMM/DMA move whole values), so no checker
+  code until one appears.
+- **Cancel: host model specified + tested; QEMU deferred.** The
+  single-winner + already-returned protocol is implemented as a host test
+  on the M4 registry (`dma_own_test.zig` cancel flow). The QEMU half waits
+  for an IOMMU fence and a kernel abort path (neither exists; poll
+  deadlines don't abort ownership).
 
 ### P1a lexical rule (implemented in AstGen, still no syntax change)
 
@@ -910,8 +956,9 @@ These are research priorities, not a committed implementation schedule.
 P1a → P1b gate (design, not a schedule): disjoint field
 reasoning starts only after the P1a core (plain-identifier
 error/`defer` paths, `vaara`-no-escape, conservative whole-use)
-is specified with passing sketches; index/slice paths are never
-disjoint; any unprovable overlap stays reject-or-`vaara`.
+is specified with passing sketches (done 2026-11-28); index/slice
+paths are never disjoint; any unprovable overlap is a hard error
+(`vaara` does not waive it — P1b spec 2026-11-28).
 
 P1a readiness gate (passed 2026-11-28 — enforcement open and
 implemented): P1a sketches complete and internally consistent; M2 limits
