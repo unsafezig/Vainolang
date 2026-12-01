@@ -495,6 +495,13 @@ the language memory model instead of running two authorities.
   `stage3-p1-0.16.0-dev.48-93fc6d4ea` in `unsafezig/Vainolang`
   (prerelease; tarball sha256 recorded in Zinux `docs/VAINOLANG_PIN.md`;
   repo currently private, fetch needs a token).
+- P1b follow-up (DONE 2026-12-01): stage3-p1b `0.16.0-dev.56+cf2cbe4ba`
+  (Vainolang `main@dd43856`, P1b merged): GitHub release
+  `stage3-p1b-0.16.0-dev.56-cf2cbe4ba` in `unsafezig/Vainolang`
+  (prerelease; tarball sha256
+  `5502fb5e979d7beb779edd8fc16f78864826ffb37bd95f6cf5ea105da316b6`
+  recorded in Zinux `docs/VAINOLANG_PIN.md`; fresh-download verified
+  2026-12-01: version + `verify_pin.sh` PIN OK).
 - Wire it into the branch dual-toolchain matrix (stock 0.16 vs pinned
   Väinölang) for `exp/p1a-consumer` CI.
 - Done when: branch CI runs both toolchains reproducibly from the pin.
@@ -551,6 +558,7 @@ Väinölang and Phase A continues on the new toolchain.
 - [x] paging/VMM, heap, virtio-blk, snapshot/ELF flipped in order (V6.4)
 - [x] P1a 5/5 green, published (V6.5)
 - [x] P1b 4+2 green, validated on stage3-p1b (V6.5, 2026-11-30)
+- [x] P1b published as prerelease (V6.1 follow-up, 2026-12-01)
 - [x] M4 specified + tested (V6.5)
 - [ ] Exit gate → `.zigversion` flip on `main` (V6.6)
 
