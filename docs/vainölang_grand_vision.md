@@ -268,7 +268,28 @@ They are not fixed annual milestones.
 
 Phases may overlap, and their implementation order can change when actual requirements justify it.
 
-Every major area will receive its own detailed design document before implementation decisions are finalized.
+Every major area receives its own detailed design document before implementation decisions are finalized. Those documents live in [`docs/design/`](design/README.md) and are the operational bridge between this roadmap (the *what* and *why*) and the compiler implementation (the *how*).
+
+### 5.0 Design Document Map
+
+Each phase has one design document. The document follows the decision framework in §7 and separates accepted decisions, proposed designs, open research questions and deferred functionality.
+
+| Phase | Design document | Status |
+|---|---|---|
+| I — Foundations & Independence | [`design/phase-01-language-foundations.md`](design/phase-01-language-foundations.md) | active |
+| II — Ownership & Memory Safety | [`design/phase-02-ownership-memory-safety.md`](design/phase-02-ownership-memory-safety.md) | active (core implemented) |
+| III — Mathematical & Numerical Semantics | [`design/phase-03-numerical-semantics.md`](design/phase-03-numerical-semantics.md) | designed |
+| IV — Unified Memory & Capability | [`design/phase-04-memory-capability.md`](design/phase-04-memory-capability.md) | designed |
+| V — DMA & Hardware Ownership | [`design/phase-05-dma-hardware-ownership.md`](design/phase-05-dma-hardware-ownership.md) | active |
+| VI — Native Hardware & Driver | [`design/phase-06-native-hardware-driver.md`](design/phase-06-native-hardware-driver.md) | designed |
+| VII — Concurrency & Multiprocessor Safety | [`design/phase-07-concurrency.md`](design/phase-07-concurrency.md) | designed |
+| VIII — Security, Secrets & Cryptography | [`design/phase-08-secrets-cryptography.md`](design/phase-08-secrets-cryptography.md) | active (consumer pull) |
+| IX — Compiler Verification | [`design/phase-09-verification.md`](design/phase-09-verification.md) | designed |
+| X — Independent Compiler & Toolchain | [`design/phase-10-independent-toolchain.md`](design/phase-10-independent-toolchain.md) | research |
+| XI — Language Core & Ecosystem | [`design/phase-11-language-core-ecosystem.md`](design/phase-11-language-core-ecosystem.md) | research |
+| XII — Complete OS Support | [`design/phase-12-complete-os-support.md`](design/phase-12-complete-os-support.md) | research |
+
+Status vocabulary is defined in [`docs/design/README.md`](design/README.md). "Active" phases are currently pulled by concrete Zinux work; "designed" phases have a committed architecture awaiting a consumer requirement; "research" phases are investigated without an implementation commitment (per §4.4 scope classification).
 
 ### Phase I — Language Foundations and Independence
 
@@ -473,6 +494,17 @@ The model must account for multiple CPU cores and interrupt-driven execution.
 ### Phase VIII — Security, Secrets and Cryptography
 
 **Scope classification: Core direction**
+
+> **Consumer pull (active).** Zinux is already moving its asymmetric
+> crypto stack toward post-quantum primitives
+> (`Zinux/docs/QUANTUM_SECURITY.md`, Phase Q §19). Its **Step 6** — the
+> `Secret<T>`/`Public<T>` language types, forced zeroization (including
+> panic/abort paths), and capability-based crypto operations where
+> *permission to operate* is separated from *permission to read the key* —
+> is exactly this phase's language responsibility. The design document
+> [`design/phase-08-secrets-cryptography.md`](design/phase-08-secrets-cryptography.md)
+> tracks the language side of that dependency so the two repos stay in
+> step.
 
 Integrate secret handling and cryptographic security into the language and operating system architecture.
 
