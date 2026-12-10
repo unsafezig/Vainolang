@@ -1039,7 +1039,7 @@ fn lainaaCheckAssign(
                     for (list.items) |existing| {
                         // Keep chains that neither equal the assigned path
                         // nor extend under it; drop the rest.
-                        if (lainaaChainsOverlap(existing.fields, fields) and
+                        if (lainaaChainsOverlap(tree, existing.fields, fields) and
                             (existing.fields.len >= fields.len))
                         {
                             continue;
@@ -1197,11 +1197,21 @@ fn lainaaPathName(
     return buf;
 }
 
-/// P1b: true iff two field chains overlap (one is a prefix of the other,
-/// including equal; an empty chain overlaps everything).
-fn lainaaChainsOverlap(a: []const Ast.TokenIndex, b: []const Ast.TokenIndex) bool {
+/// P1b/L2: true iff two field chains overlap (one is a prefix of the other,
+/// including equal; an empty chain overlaps everything). Compares field
+/// NAMES, not token positions: the same field written at two different
+/// source locations carries two different TokenIndex values, so comparing
+/// positions would never detect same-chain use-after-move or double-move.
+fn lainaaChainsOverlap(
+    tree: *const Ast,
+    a: []const Ast.TokenIndex,
+    b: []const Ast.TokenIndex,
+) bool {
     const n = @min(a.len, b.len);
-    return std.mem.eql(Ast.TokenIndex, a[0..n], b[0..n]);
+    for (a[0..n], b[0..n]) |at, bt| {
+        if (!std.mem.eql(u8, tree.tokenSlice(at), tree.tokenSlice(bt))) return false;
+    }
+    return true;
 }
 
 /// P1b: resolve any expression to its root local binding, descending
@@ -1276,7 +1286,7 @@ fn lainaaCheckUseChain(
     const tree = astgen.tree;
     const list = astgen.lainaa_moved_chains.get(owner_token) orelse return;
     for (list.items) |existing| {
-        if (!lainaaChainsOverlap(existing.fields, fields)) continue;
+        if (!lainaaChainsOverlap(tree, existing.fields, fields)) continue;
         const name = try lainaaPathName(astgen, tree, owner_token, fields);
         return astgen.failNodeNotes(use_node, "use after move of '{s}'", .{name}, &.{
             try astgen.errNoteNode(existing.node, "moved here", .{}),
@@ -1402,7 +1412,7 @@ fn genLuovuta(
         // ... and the chain must not overlap an already-moved chain.
         if (astgen.lainaa_moved_chains.get(owner_token)) |list| {
             for (list.items) |existing| {
-                if (!lainaaChainsOverlap(existing.fields, path.fields)) continue;
+                if (!lainaaChainsOverlap(tree, existing.fields, path.fields)) continue;
                 const name = try lainaaPathName(astgen, tree, owner_token, path.fields);
                 return astgen.failNodeNotes(node, "double move of '{s}'", .{name}, &.{
                     try astgen.errNoteNode(existing.node, "already moved here", .{}),
