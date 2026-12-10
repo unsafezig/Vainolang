@@ -20,7 +20,9 @@ Rakennettu uusi Väinölang-stage3 sinun käyttöösi:
   - Tarball: `vainolang-l2-stage3-0.16.0-dev.62.4d4f21fab-linux-x86_64.tar.xz` (374239484 bytes)
   - Tarball SHA256: `375d4f81c2cd788c12504c49c9239fe9ee85cab6db9556a71ec733ea9890fce5`
   - Binary SHA256 (`bin/zig`): `209dea58806ab8d7ba489a8d310badc3a9e3887fe37fff6016cf3e3d6956f193`
-  - Repo on private → fetch tarvitsee tokenin (sama kaava kuin p1/p1b).
+  - Repo on nyt PUBLIC (2026-12-10) → fetch EI tarvitse tokenia.
+    Suora `gh release download` / selaimella toimii ilman autentikointia.
+    (Aiempi private-kaava tokenilla toimii yhä, mutta on tarpeeton.)
 - **Mitä muuttui vs stage3-p1b:**
   1. **L2-soundnesskorjaus** (`lib/std/zig/AstGen.zig`): `lainaaChainsOverlap`
      vertaa nyt kenttien NIMIÄ, ei token-positioita. Käytännössä:
@@ -127,9 +129,77 @@ Ilmoita:
 1. Osa 1 green? (versio + test + gate -tulokset)
 2. S1 vendoroitu? minne? testit green omassa suitessa?
 3. L2: otitko käyttöön jossain? (vapaaehtoinen)
-4. Julkaisuvalmius: jos Osa 1 green, uusi pin voidaan julkaista
-   (GitHub prerelease + sha256 + PIN-doc-päivitys — minun/ownerin homma,
-   ei sinun).
+4. Julkaisu on TEHTY (prerelease + sha256 yllä). PIN-doc-päivitys
+   Zinuxiin on sinun/ownerin homma kun Osa 1 green — kopioi Osa 4:n tekstit.
 
 **Resurssisääntö:** älä aja Zinux-QEMU-gatea rinnakkain LLVM-linkkien kanssa
 (11 Gt box, linkki vie ~9–10 Gt). Hiljainen ikkuna, `-j2`, eristetyt cachet.
+
+---
+
+## Osa 4 — Zinux-dokkareiden public-päivitys (copy-paste sinulle)
+
+Väinölang-repo on nyt PUBLIC (2026-12-10) — token-kaavat vanhentuneet.
+Kopioi nämä Zinux-repoosi kun ehdit (älä koske koodiin):
+
+### 4a. `docs/VAINOLANG_PIN.md` (fetch-ohje, ~rivi 41)
+
+VANHA:
+```text
+   `tools/verify_pin.sh <prefix>/bin/zig` (checks embedded version +
+   a known binary hash). Note: the repo is currently private, so the
+   download needs a token with repo access: resolve the asset via
+   `GET /repos/unsafezig/Vainolang/releases/tags/<tag>` then download
+   `assets[0].url` with `Accept: application/octet-stream` (plain
+   browser URL 404s without a web session; verified 2026-11-28).
+   Branch CI (`consumer-dual`, pinned leg) does this with
+   `GITHUB_TOKEN` automatically; local WSL runs keep using
+   `~/wbuild/stage3-p1[a]` when present.
+```
+UUSI:
+```text
+   `tools/verify_pin.sh <prefix>/bin/zig` (checks embedded version +
+   a known binary hash). Repo on nyt PUBLIC (2026-12-10): suora
+   `gh release download <tag> --repo unsafezig/Vainolang` tai selaimella
+   toimii ilman tokenia. Aiempi private-kaava (`GET .../releases/tags/…`
+   + `Accept: application/octet-stream`) toimii yhä, mutta on tarpeeton.
+   Branch CI (`consumer-dual`, pinned leg) ei enää tarvitse
+   `GITHUB_TOKEN`:ia fetchiin; local WSL runs keep using
+   `~/wbuild/stage3-p1[a]` when present.
+```
+
+### 4b. `docs/ROADMAP.md` V6.1-rivi (~rivi 179)
+
+VANHA:
+```text
+(prerelease; tarball 380 MB, sha in PIN doc; repo currently private,
+fetch needs a token — branch CI uses `GITHUB_TOKEN`).
+```
+UUSI:
+```text
+(prerelease; tarball 380 MB, sha in PIN doc; repo PUBLIC since 2026-12-10,
+no token needed for fetch).
+```
+
+### 4c. L2-pinnin PIN-kirjaus (kun Osa 1 green — silloin vasta)
+
+Lisää `docs/VAINOLANG_PIN.md`:n alkuun uusi `## L2 pin` -osio:
+```text
+## L2 pin (pvm, `exp/l2-disjoint` → Väinölang `main@<sha>`)
+- Local tarball: `~/wbuild/vainolang-l2-stage3-0.16.0-dev.62.4d4f21fab-linux-x86_64.tar.xz`
+  (374239484 bytes; complete prefix `bin/zig` + `lib/` + `doc/`, Linux x86_64)
+- Tarball SHA256: `375d4f81c2cd788c12504c49c9239fe9ee85cab6db9556a71ec733ea9890fce5`
+- Binary SHA256 (`bin/zig`, ~3.19 GB): `209dea58806ab8d7ba489a8d310badc3a9e3887fe37fff6016cf3e3d6956f193`
+- Version: `0.16.0-dev.62+4d4f21fab`
+- Release: prerelease `stage3-l2-0.16.0-dev.62-4d4f21fab` in `unsafezig/Vainolang`
+  (https://github.com/unsafezig/Vainolang/releases/tag/stage3-l2-0.16.0-dev.62-4d4f21fab)
+- Use: `VAINOLANG_ZIG=~/wbuild/stage3-l2rel/bin/zig ./tools/run_dual_toolchain.sh [test|gate]`
+```
+Ja `tools/verify_pin.sh`:iin L2-haara (malli Osa 1:n ohjeessa ei ole;
+kopioi P1b-haaran kaava):
+```sh
+PIN_VERSION_L2="0.16.0-dev.62+4d4f21fab"
+PIN_SHA256_L2="209dea58806ab8d7ba489a8d310badc3a9e3887fe37fff6016cf3e3d6956f193"
+```
+(`$PIN_SHA256_L2` on BINÄÄRIN hash; `verify_pin.sh` hashää `$ZIG`-binäärin,
+ei tarballia. Tarball-hash yllä erikseen latauksen tarkistukseen.)
