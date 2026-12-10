@@ -215,6 +215,17 @@ This phase is the canonical demonstration of the AGENTS.md §4 economics:
 - **Open:** the exact spelling and lowering of L3's split; whether L4 extends
   to IRQ/ring drivers or stays single-buffer; how panic/abort interacts with
   owned resources (ties into phase-06/§6.3).
+- **L2 status (2026-12-10, branch `exp/l2-disjoint`):** evidence first —
+  `ast-check` on stage3-p1b proved disjoint siblings (`luovuta a.x; a.y = 5`)
+  already compile, but `luovuta a.x; use(a.x)` and `luovuta a.x.p; use(a.x)`
+  also compile when they must error. Root cause: `lainaaChainsOverlap`
+  compared `Ast.TokenIndex` *positions*, so the same field at two source
+  locations never overlapped. Fix (committed WIP): compare
+  `tree.tokenSlice` names; all three call sites updated. The positive
+  disjoint tests already exist (`p1_partial_move_disjoint_ok`,
+  `p1_partial_move_reinit_ok`). The three NEGATIVE locking tests
+  (same-chain use, double partial move, parent-after-child) are pending
+  empirical columns from the rebuilt stage3-l2.
 - **Deferred:** region inference, full linear type system (phase-09), runtime
   ownership tags, inter-procedural whole-program analysis.
 
