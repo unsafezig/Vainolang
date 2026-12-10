@@ -224,8 +224,14 @@ This phase is the canonical demonstration of the AGENTS.md §4 economics:
   `tree.tokenSlice` names; all three call sites updated. The positive
   disjoint tests already exist (`p1_partial_move_disjoint_ok`,
   `p1_partial_move_reinit_ok`). The three NEGATIVE locking tests
-  (same-chain use, double partial move, parent-after-child) are pending
-  empirical columns from the rebuilt stage3-l2.
+  (same-chain use, double partial move, parent-after-child) are
+  implemented with empirically verified columns.
+- **L2 validation (2026-12-10, stage3-l2 `0.16.0` + fix, WSL):** 6/6
+  ast-check probes green (disjoint/two-moves/field-clear compile;
+  same-chain/double/parent-after-child error with exact columns);
+  filtered suites `lainaa`/`luovuta`/`vaara`/`p1_`/`defer` all exit 0;
+  wrong-column probe fails as required (genuineness proven); FULL
+  `test-cases` exits 0 (1676 test artifacts, 0 failed). No regressions.
 - **Deferred:** region inference, full linear type system (phase-09), runtime
   ownership tags, inter-procedural whole-program analysis.
 
