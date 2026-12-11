@@ -345,9 +345,20 @@ pub fn endObjectFieldRaw(self: *Stringify) void {
 ///
 /// See also alternative functions `print` and `beginWriteRaw`.
 /// For writing object field names, use `objectField` instead.
+/// Väinölang Phase VIII S1: `Secret(T)` (`lib/vaino/secret.zig`) must never be
+/// formatted, logged, or serialized. Detection is comptime `@hasDecl` on the
+/// `__vaino_secret` marker — no import, no runtime cost, plain code untouched.
+fn isVainoSecret(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct", .@"enum", .@"union", .@"opaque" => @hasDecl(T, "__vaino_secret"),
+        else => false,
+    };
+}
+
 pub fn write(self: *Stringify, v: anytype) Error!void {
     if (build_mode_has_safety) assert(self.raw_streaming_mode == .none);
     const T = @TypeOf(v);
+    if (comptime isVainoSecret(T)) @compileError("Vainolang: Secret values must not be formatted, logged, or serialized; use reveal() inside an explicit scope.");
     switch (@typeInfo(T)) {
         .int => {
             try self.valueStart();

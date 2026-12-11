@@ -1061,6 +1061,16 @@ pub fn printAddress(w: *Writer, value: anytype) Error!void {
     @compileError("cannot format non-pointer type " ++ @typeName(T) ++ " with * specifier");
 }
 
+/// Väinölang Phase VIII S1: `Secret(T)` (`lib/vaino/secret.zig`) must never be
+/// formatted, logged, or serialized. Detection is comptime `@hasDecl` on the
+/// `__vaino_secret` marker — no import, no runtime cost, plain code untouched.
+fn isVainoSecret(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct", .@"enum", .@"union", .@"opaque" => @hasDecl(T, "__vaino_secret"),
+        else => false,
+    };
+}
+
 /// Asserts `buffer` capacity of at least 2 if `value` is a union.
 pub fn printValue(
     w: *Writer,
@@ -1070,6 +1080,7 @@ pub fn printValue(
     max_depth: usize,
 ) Error!void {
     const T = @TypeOf(value);
+    if (comptime isVainoSecret(T)) @compileError("Vainolang: Secret values must not be formatted, logged, or serialized; use reveal() inside an explicit scope.");
 
     switch (fmt.len) {
         1 => switch (fmt[0]) {

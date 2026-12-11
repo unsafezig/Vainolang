@@ -77,6 +77,15 @@ lainaa_marker_guard: u32 = 0,
 /// are skipped (an enclosing field access already checked the full path).
 /// Whole-map, borrow, and index checks are unaffected.
 lainaa_path_guard: u32 = 0,
+/// Väinölang Phase VIII S2: panic-path zeroizer registrations. Append-only;
+/// each entry is (owner token, owner identifier node, cleanup node, builtin
+/// node) — tokens and nodes outlive the whole file (same discipline as the
+/// lainaa maps above). No per-function reset: at a `.panic` site every entry
+/// re-resolves in the LIVE scope and fires only on a token-exact local match
+/// (`lainaaResolve` already rejects cross-function bindings), so entries from
+/// other functions, dead bindings, or shadowed names can never match.
+s2_seen: bool = false,
+s2_zeroizers: std.ArrayListUnmanaged(S2Zeroizer) = .empty,
 /// Used for temporary storage when building payloads.
 scratch: std.ArrayList(u32) = .empty,
 /// Whenever a `ref` instruction is needed, it is created and saved in this
@@ -689,6 +698,25 @@ const LainaaTarget = union(enum) {
     undeclared,
 };
 
+/// Väinölang Phase VIII S2: one `@registerZeroizer(ptr, cleanup)` site.
+/// Tokens, nodes, and the eagerly-lowered cleanup ref are file-stable; the
+/// owner re-resolves live at each `.panic` site, so no scope pointers are
+/// stored and no per-function reset is needed (see `s2_seen` above).
+/// The cleanup ref must dominate all panic sites: in practice a top-level or
+/// namespace-scope function (e.g. `S.zeroize`), which is also what the eager
+/// lowering at registration validates (typos error at the call, not later).
+const S2Zeroizer = struct {
+    /// Owner decl keyword token (`token_src`, file-stable).
+    owner_token: Ast.TokenIndex,
+    /// The `ptr` identifier AST node (re-lowered at each panic site).
+    owner_node: Ast.Node.Index,
+    /// The `cleanup` value, lowered eagerly at registration (validates the
+    /// name immediately and counts as a use of the cleanup function).
+    cleanup_ref: Zir.Inst.Ref,
+    /// The `@registerZeroizer` call node, for error notes.
+    node: Ast.Node.Index,
+};
+
 /// Boundary tags for borrow liveness: a borrow created inside one of
 /// these is dead outside of it.
 fn lainaaIsBoundary(tag: Ast.Node.Tag) bool {
@@ -828,6 +856,141 @@ fn lainaaNoteBorrow(
         .node = lainaa_node,
         .is_mut = is_mut,
     });
+}
+
+/// Väinölang Phase VIII S2: `@registerZeroizer(ptr, cleanup)` (builtinCall case).
+/// Validates the shape (plain-identifier local operand; not in comptime),
+/// records the site in `s2_zeroizers`, and returns void. The zeroizer calls
+/// themselves are emitted at same-function `.panic` sites by
+/// `s2EmitZeroizers`; normal/error exits are covered by the user's own
+/// `defer`. No ZIR marker is emitted here.
+fn s2RegisterZeroizer(
+    gz: *GenZir,
+    scope: *Scope,
+    ri: ResultInfo,
+    node: Ast.Node.Index,
+    params: []const Ast.Node.Index,
+) InnerError!Zir.Inst.Ref {
+    const astgen = gz.astgen;
+    const tree = astgen.tree;
+    astgen.s2_seen = true;
+    if (gz.is_comptime) {
+        return astgen.failNode(node, "@registerZeroizer in comptime expressions is not supported", .{});
+    }
+    const ptr_node = params[0];
+    if (tree.nodeTag(ptr_node) != .identifier) {
+        return astgen.failNode(ptr_node, "@registerZeroizer operand must be a local variable", .{});
+    }
+    const ident_token = tree.nodeMainToken(ptr_node);
+    switch (try lainaaResolve(gz, scope, ident_token)) {
+        .local => |owner| {
+            const owner_token = lainaaDeclToken(owner) orelse return astgen.failNode(
+                ptr_node,
+                "@registerZeroizer operand must be a local variable",
+                .{},
+            );
+            // Lower the cleanup now: validates the name at the call and
+            // counts as a use of the cleanup function.
+            const cleanup_ref = try expr(gz, scope, .{ .rl = .none }, params[1]);
+            try astgen.s2_zeroizers.append(astgen.arena, .{
+                .owner_token = owner_token,
+                .owner_node = ptr_node,
+                .cleanup_ref = cleanup_ref,
+                .node = node,
+            });
+        },
+        .nonlocal => return astgen.failTok(
+            ident_token,
+            "cannot register zeroizer for non-local binding",
+            .{},
+        ),
+        .undeclared => {
+            const name = tree.tokenSlice(ident_token);
+            return astgen.failNode(ptr_node, "use of undeclared identifier '{s}'", .{name});
+        },
+    }
+    return rvalue(gz, ri, .void_value, node);
+}
+
+/// Väinölang Phase VIII S2: drain registered zeroizers at a `.panic` site.
+/// Iterates registrations in reverse (LIFO); each entry re-resolves its owner
+/// in the LIVE panic scope and fires only on a token-exact local match, so
+/// entries from other functions, dead bindings, or shadowed names can never
+/// match. Emits `cleanup(&owner)` calls (Sema type-checks them) before the
+/// panic node. Zeroizers must be idempotent: they may run twice if the
+/// backend also unwinds defers on panic.
+fn s2EmitZeroizers(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!void {
+    const astgen = gz.astgen;
+    if (!astgen.s2_seen) return;
+    const tree = astgen.tree;
+    var i = astgen.s2_zeroizers.items.len;
+    while (i > 0) {
+        i -= 1;
+        const reg = astgen.s2_zeroizers.items[i];
+        const owner = switch (try lainaaResolve(gz, scope, tree.nodeMainToken(reg.owner_node))) {
+            .local => |s| s,
+            else => continue,
+        };
+        const resolved_token = lainaaDeclToken(owner);
+        if (resolved_token == null or resolved_token.? != reg.owner_token) continue;
+        // Fresh owner lowering in the panic scope: sound by construction (the
+        // live scope resolves the live binding; domination holds for
+        // descendants). The cleanup ref was validated at registration.
+        const ptr = try genLainaaUnchecked(gz, scope, .{ .rl = .none, .ctx = .none }, node, reg.owner_node);
+        try s2EmitCall(gz, scope, node, reg.cleanup_ref, ptr);
+    }
+}
+
+/// Emit a single `cleanup(ptr)` call with pre-lowered operands, mirroring
+/// the `.direct` path of `callExpr`. Both refs are already lowered in the
+/// current scope; Sema type-checks the call (wrong cleanup signatures fail
+/// there with a standard type error).
+fn s2EmitCall(
+    gz: *GenZir,
+    scope: *Scope,
+    node: Ast.Node.Index,
+    cleanup: Zir.Inst.Ref,
+    ptr: Zir.Inst.Ref,
+) InnerError!void {
+    const astgen = gz.astgen;
+    astgen.advanceSourceCursorToNode(node);
+    const line = astgen.source_line - gz.decl_line;
+    const column = astgen.source_column;
+    // Sema expects a dbg_stmt immediately before call.
+    try emitDbgStmtForceCurrentIndex(gz, .{ line, column });
+
+    const call_index: Zir.Inst.Index = @enumFromInt(astgen.instructions.len);
+    const call_inst = call_index.toRef();
+    try gz.astgen.instructions.append(astgen.gpa, undefined);
+    try gz.instructions.append(astgen.gpa, call_index);
+
+    const scratch_top = astgen.scratch.items.len;
+    try astgen.scratch.resize(astgen.gpa, scratch_top + 1);
+    var arg_block = gz.makeSubBlock(scope);
+    defer arg_block.unstack();
+    _ = try arg_block.addBreakWithSrcNode(.break_inline, call_index, ptr, node);
+    const body = arg_block.instructionsSlice();
+    try astgen.scratch.ensureUnusedCapacity(astgen.gpa, countBodyLenAfterFixups(astgen, body));
+    appendBodyWithFixupsArrayList(astgen, &astgen.scratch, body);
+    astgen.scratch.items[scratch_top] = @intCast(astgen.scratch.items.len - scratch_top);
+
+    const payload_index = try addExtra(astgen, Zir.Inst.Call{
+        .callee = cleanup,
+        .flags = .{
+            .pop_error_return_trace = true,
+            .packed_modifier = @intFromEnum(std.builtin.CallModifier.auto),
+            .args_len = 1,
+        },
+    });
+    try astgen.extra.appendSlice(astgen.gpa, astgen.scratch.items[scratch_top..]);
+    gz.astgen.instructions.set(@intFromEnum(call_index), .{
+        .tag = .call,
+        .data = .{ .pl_node = .{
+            .src_node = gz.nodeIndexToRelative(node),
+            .payload_index = payload_index,
+        } },
+    });
+    _ = call_inst;
 }
 
 /// Lower `lainaa x` / `lainaa mut x`: check the borrow, then emit the
@@ -10405,9 +10568,18 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
 
+        .register_zeroizer => {
+            return s2RegisterZeroizer(gz, scope, ri, node, params);
+        },
         .panic => {
             try emitDbgNode(gz, node);
-            return simpleUnOp(gz, scope, ri, node, .{ .rl = .{ .coerced_ty = .slice_const_u8_type } }, params[0], .panic);
+            _ = maybeAdvanceSourceCursorToMainToken(gz, node);
+            const operand = try expr(gz, scope, .{ .rl = .{ .coerced_ty = .slice_const_u8_type } }, params[0]);
+            // Väinölang Phase VIII S2: drain registered zeroizers (LIFO)
+            // after the message evaluates, before the panic node.
+            try s2EmitZeroizers(gz, scope, node);
+            const result = try gz.addUnNode(.panic, operand, node);
+            return rvalue(gz, ri, result, node);
         },
         .trap => {
             try emitDbgNode(gz, node);

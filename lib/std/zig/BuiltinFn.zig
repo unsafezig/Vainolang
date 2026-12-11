@@ -79,6 +79,7 @@ pub const Tag = enum {
     ptr_cast,
     int_from_ptr,
     rem,
+    register_zeroizer,
     return_address,
     select,
     set_eval_branch_quota,
@@ -727,6 +728,14 @@ pub const list = list: {
             .{
                 .tag = .rem,
                 .param_count = 2,
+            },
+        },
+        .{
+            "@registerZeroizer",
+            .{
+                .tag = .register_zeroizer,
+                .param_count = 2,
+                .illegal_outside_function = true,
             },
         },
         .{

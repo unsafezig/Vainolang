@@ -4804,6 +4804,46 @@ pub fn addDeclaredHereNote(sema: *Sema, parent: *Zcu.ErrorMsg, decl_ty: Type) !v
     try sema.errNote(src_loc, parent, "{s} declared here", .{category});
 }
 
+/// Väinölang Phase VIII S1: no-implicit-copy gate for `Secret(T)`.
+/// A by-value store of a `Secret`-typed value (detected via the
+/// `__vaino_secret` marker decl) is a compile error, unless the stored value
+/// is a call result (construction such as `Secret(T).init(...)`, or a function
+/// returning `Secret`, which is a transfer rather than a silent duplication).
+/// Wire into user-facing store paths only (decl init, assignment).
+/// `return` stores are exempt (transfer out, like `return luovuta x`).
+fn s1CheckNoSecretCopy(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    operand: Air.Inst.Ref,
+) CompileError!void {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+    const ip = &zcu.intern_pool;
+
+    const operand_ty = sema.typeOf(operand);
+    switch (operand_ty.zigTypeTag(zcu)) {
+        .@"struct", .@"enum", .@"union", .@"opaque" => {},
+        else => return,
+    }
+    // Call results are construction or transfer, not silent duplication.
+    if (operand.toIndex()) |operand_idx| {
+        switch (sema.air_instructions.items(.tag)[@intFromEnum(operand_idx)]) {
+            .call, .call_always_tail, .call_never_tail, .call_never_inline => return,
+            else => {},
+        }
+    }
+    try sema.checkNamespaceType(block, src, operand_ty);
+    const namespace = operand_ty.getNamespace(zcu).unwrap() orelse return;
+    const marker_name = try ip.getOrPutString(gpa, zcu.comp.io, pt.tid, "__vaino_secret", .no_embedded_nulls);
+    if (try sema.lookupInNamespace(block, namespace, marker_name)) |lookup| {
+        if (lookup.accessible) {
+            return sema.fail(block, src, "Vainolang: Secret values must not be copied implicitly; use copySecret/moveSecret, or reveal() inside an explicit scope.", .{});
+        }
+    }
+}
+
 fn zirStoreToInferredPtr(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
     const tracy = trace(@src());
     defer tracy.end();
@@ -4837,6 +4877,8 @@ fn storeToInferredAlloc(
     operand: Air.Inst.Ref,
     inferred_alloc: *InferredAlloc,
 ) CompileError!void {
+    // Väinölang Phase VIII S1: reject implicit `Secret` copies on decl init.
+    try sema.s1CheckNoSecretCopy(block, src, operand);
     // Create a store instruction as a placeholder.  This will be replaced by a
     // proper store sequence once we know the stored type.
     const dummy_store = try block.addBinOp(.store, ptr, operand);
@@ -4917,6 +4959,11 @@ fn zirStoreNode(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!v
 
     const ptr_src = block.src(.{ .node_offset_store_ptr = inst_data.src_node });
     const operand_src = block.src(.{ .node_offset_store_operand = inst_data.src_node });
+    // Väinölang Phase VIII S1: reject implicit `Secret` copies on assignment.
+    // `return` stores are exempt (transfer out, like `return luovuta x`).
+    if (!is_ret) {
+        try sema.s1CheckNoSecretCopy(block, operand_src, operand);
+    }
     const air_tag: Air.Inst.Tag = if (is_ret)
         .ret_ptr
     else if (block.wantSafety())

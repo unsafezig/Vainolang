@@ -218,6 +218,20 @@ Correction to the draft above: format dispatch does NOT live in Sema —
 
 ### S2 — Registered panic-path zeroization
 
+**Spike verdict (2026-12-11, branch `exp/s1-markers`): FITS — proceed.**
+Contingency checks all pass: no new ZIR tag (`@registerZeroizer` arrives as
+generic `.builtin_call*`; panic-site emission uses existing call nodes;
+`.panic`/`.@"defer"` tags already exist); no drop semantics (explicit
+registration drained at explicit points; cross-frame unwinding out of scope);
+`BuiltinFn.Tag` is an unconstrained enum (unlike `Zir.Inst.Tag`); spelling
+`@registerZeroizer` zero hits in both repos; function-scope hook = AstGen
+`fnDeclInner` (lainaa-maps precedent). Honest v1 scope: user `defer` covers
+normal/error exits; `@registerZeroizer` covers DIRECT same-function panic;
+fail-secure default (ALL registered zeroizers run on panic, no path
+filtering); zeroizer contract `fn (*T) void`, no error union, no alloc,
+no panic; callee-frame unwinding NOT covered (needs runtime = out of scope).
+Operand discipline v1 mirrors lainaa (plain identifier).
+
 The one thing a library cannot do alone is guarantee zeroization when a
 panic/abort unwinds past the `Secret`. The design:
 
