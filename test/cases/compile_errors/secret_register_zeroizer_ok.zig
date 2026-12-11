@@ -10,3 +10,5 @@ export fn entry() void {
         @panic("wiped early");
     }
 }
+
+// compile
