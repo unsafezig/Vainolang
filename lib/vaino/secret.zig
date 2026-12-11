@@ -11,14 +11,15 @@
 //! - `zeroize` wipes with a `doNotOptimizeAway` barrier against
 //!   dead-store elimination.
 //!
-//! HONEST LIMITS (library alone cannot enforce these — S1 Sema markers will):
+//! HONEST LIMITS (library alone cannot enforce these — S1 markers will):
 //! - Nothing stops `const y = x` (bitwise copy of a `Secret`). The copy is
 //!   still type-`Secret`, so it cannot leak through typed APIs, but the
-//!   duplication itself is invisible. The Sema `no-implicit-copy` marker
-//!   will reject this.
+//!   duplication itself is invisible. The Sema `no-implicit-copy` gate
+//!   (`src/Sema.zig`, detects `__vaino_secret`) will reject this.
 //! - Nothing stops `{any}` reflection printing the fields. `Secret` provides
-//!   no `format`/`jsonStringify` methods, but Zig's `{any}` falls back to
-//!   field inspection. The Sema `no-format` marker will reject this.
+//!   no `format`/`jsonStringify` methods, but `{any}` falls back to field
+//!   inspection. The `lib/std` guards (`printValue` + `Stringify`,
+//!   detect `__vaino_secret`) will reject this.
 //! - Nothing runs `zeroize` on panic/abort. That needs the S2 registered
 //!   panic-path hook (compiler change).
 //!
@@ -35,6 +36,12 @@ pub fn Secret(comptime T: type) type {
         const Self = @This();
 
         value: T,
+
+        /// Compiler-recognized marker (Phase VIII S1 markers, B1 2026-12-10).
+        /// The `lib/std` format/json guards and the Sema copy gate detect a
+        /// `Secret` via `@hasDecl(T, "__vaino_secret")` — no import needed.
+        /// Zero-cost: comptime only, `@sizeOf`/`@alignOf` unchanged.
+        pub const __vaino_secret = true;
 
         /// Wrap a value as secret. The caller asserts `value` is key material
         /// (or derived from it) that must not be printed, logged, or serialized.

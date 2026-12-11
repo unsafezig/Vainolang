@@ -159,10 +159,12 @@ closes the "cannot read key bytes" acceptance; S4 is non-blocking.
   (NEXT, consumer-requested 2026-12-10: makes `Secret` adoption clean);
   registered panic-path zeroization (S2); capability crypto-op typing (S3);
   best-effort constant-time marker (S4).
-- **Open:** marker mechanism (marker decl inside `Secret(T)` vs comptime trait)
-  and enforcement split (format/json via `lib/std` trait vs Sema gate;
-  implicit-copy via `src/Sema.zig`); exact zeroization ordering vs.
-  `defer`/panic rules; the S4 spelling.
+- **Open:** exact Sema copy/store hook for no-implicit-copy (B2); exact
+  zeroization ordering vs. `defer`/panic rules; the S4 spelling.
+- **Decided (B1, 2026-12-10):** marker = `__vaino_secret` decl, `@hasDecl`
+  detection; format guard in `lib/std/Io/Writer.zig::printValue`,
+  serialize guard in `lib/std/json/Stringify.zig`, copy gate in
+  `src/Sema.zig`.
 - **Deferred:** secret-taint analysis, compiler constant-time guarantee,
   hardware key storage (Zinux responsibility), secure-boot chain (Zinux
   QUANTUM_SECURITY Step 7).
@@ -186,18 +188,33 @@ inline (zero cost) and exposes only:
 `Public(T)` is the ordinary counterpart; the boundary is the type name. This
 ships today in the seam (`libs/`), dual-green with stock Zig 0.16.
 
-**Compiler half — two small Sema markers, no new ZIR tag:**
+**Compiler half — B1 pin-down (2026-12-10, no rebuild; collision survey clean).**
+Correction to the draft above: format dispatch does NOT live in Sema —
+`Sema.zig` is `src/` (tree-built) while format dispatch is `lib/std`
+(host-prefix-lib-built). The two guards split accordingly, no new ZIR tag:
 
-1. **No-format/no-serialize.** In `lib/std/zig/Sema.zig`'s `format`/`jsonStringify`
-   resolution, reject a `Secret` payload (a decl named `Secret` with the marker,
-   or a `comptime` trait) so `{s}`/`{d}`/`{any}`/`std.json` on a `Secret` is a
-   compile error. This is a check on existing nodes, gated so plain code is
-   untouched — the same pattern as the `vaara_strict` gates (`block.ownerModule()`
-   + a per-module flag).
-2. **No-implicit-copy.** A copy of a `Secret` through a non-`copySecret` path
+0. **Marker (decided).** `pub const __vaino_secret = true;` inside the
+   `Secret(T)` struct (`lib/vaino/secret.zig`). Collision survey 2026-12-10:
+   zero occurrences of `__vaino_secret`/`vaino_secret`/`vainoSecret` in BOTH
+   repos; no `Secret` type exists in `lib/std` (only prose comments). Detection
+   is comptime `@hasDecl(T, "__vaino_secret")` — no import, no dependency,
+   works in std and Sema alike. Zero-cost (comptime decl, layout unchanged).
+   Zinux must re-vendor after the marker lands (their copy predates it).
+1. **No-format.** Guard at the TOP of `printValue` (`lib/std/Io/Writer.zig:1065`)
+   — the single funnel for every format path (`{s}`/`{d}`/`{x}`/`{any}`/`{}`
+   /`{f}`/`{?}`/`{!}` plus nested recursion at :1288/:1300/:1315/:1324/:1339
+   /:1357/:1364/:1383/:1467). `if (comptime isVainoSecret(T)) @compileError(...)`.
+   One comptime branch; non-`Secret` types pay nothing. `{f}` on `Secret` already
+   fails (no `format` method) — the guard replaces that with the intended
+   diagnostic.
+2. **No-serialize.** Same pattern at the top of `stringify` dispatch
+   (`lib/std/json/Stringify.zig`, beside the `hasFn(T, "jsonStringify")`
+   checks at :400/:420/:449).
+3. **No-implicit-copy.** A copy of a `Secret` through a non-`copySecret` path
    (e.g. `const y = x;` where `x: Secret(...)`) is a compile error unless the
    copy is annotated. Conservative v1: flag *any* by-value assignment of a
-   `Secret`; refine later to `reveal`-scoped copies only.
+   `Secret`; refine later to `reveal`-scoped copies only. std CANNOT intercept
+   this — it needs `src/Sema.zig` (exact copy/store hook TBD in B2).
 
 ### S2 — Registered panic-path zeroization
 
