@@ -13,9 +13,12 @@ phase provides the language *guarantees* around key material.
 
 ## 2. Current state
 
-- **Nothing language-side exists.** Key material in Zinux is plain byte arrays
-  (`[32]u8` for Ed25519/X25519 seeds, AES key schedules) with zeroization by
-  convention (`std.crypto` best-effort).
+- **S1 library half landed (2026-12-10, `main`).** `lib/vaino/secret.zig`
+  provides `Secret(T)`/`Public(T)` (zero-cost, plain Zig 0.16, dual-green).
+  Zinux adopted it byte-for-byte (`kernel/crypto/secret.zig`) plus a minimal
+  `Grant.psk` adoption, QEMU-verified. The Sema markers + S2 are still open
+  (see ledger). Key material outside `Secret` is still plain byte arrays
+  (`[32]u8` seeds, AES schedules) with zeroization by convention.
 - Zinux `QUANTUM_SECURITY.md` **Step 6** explicitly depends on this phase:
   `Secret<T>`/`Public<T>`, no print/serialize, forced zeroization including
   panic/abort, capability crypto-ops. The whole Phase Q (post-quantum crypto)
@@ -150,11 +153,16 @@ closes the "cannot read key bytes" acceptance; S4 is non-blocking.
 
 - **Accepted:** crypto primitives live in Zinux libraries, not the language;
   capability principle (operate ≠ read); constant-time is never assumed from
-  language choice.
-- **Proposed:** `Secret(T)`/`Public(T)` (S1); registered panic-path zeroization
-  (S2); capability crypto-op typing (S3); best-effort constant-time marker (S4).
-- **Open:** exact zeroization ordering vs. `defer`/panic rules; whether `Secret`
-  forbids copy at type level or only lints; the S4 spelling.
+  language choice; S1 library half landed (`lib/vaino/secret.zig`, 2026-12-10,
+  adopted by Zinux byte-for-byte + `Grant.psk` minimal adoption, QEMU-verified).
+- **Proposed:** S1 Sema markers — no-format/no-serialize + no-implicit-copy
+  (NEXT, consumer-requested 2026-12-10: makes `Secret` adoption clean);
+  registered panic-path zeroization (S2); capability crypto-op typing (S3);
+  best-effort constant-time marker (S4).
+- **Open:** marker mechanism (marker decl inside `Secret(T)` vs comptime trait)
+  and enforcement split (format/json via `lib/std` trait vs Sema gate;
+  implicit-copy via `src/Sema.zig`); exact zeroization ordering vs.
+  `defer`/panic rules; the S4 spelling.
 - **Deferred:** secret-taint analysis, compiler constant-time guarantee,
   hardware key storage (Zinux responsibility), secure-boot chain (Zinux
   QUANTUM_SECURITY Step 7).

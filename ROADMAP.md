@@ -541,6 +541,22 @@ One module at a time; red stops the line.
   dual-test and full QEMU gate green on Zinux `exp/p1a-consumer`).
 - M4: DMA/physical ownership tied to capabilities (grant = lend);
   needs hardware/IOMMU procedures, not just the checker.
+- L2: disjoint field-chain soundness (DONE 2026-12-10 on
+  `exp/l2-disjoint`, merged to `main`): `lainaaChainsOverlap`
+  compares field NAMES; 3 new locking negatives with empirical
+  columns; `LANGUAGE.md` V-3 row corrected to per-chain mechanism;
+  full `test-cases` green on stage3-l2; consumer QEMU proof green
+  (Zinux report `docs/handovers/to-vainolang-agent-l2-s1-reply.md`,
+  inert — 0 partial-move sites in Zinux).
+- S1 library: `Secret(T)`/`Public(T)` prototype (DONE 2026-12-10,
+  `lib/vaino/secret.zig` + `lib/vaino/README.md`, dual-green stock
+  0.16 + stage3-l2; adopted byte-for-byte by Zinux
+  `kernel/crypto/secret.zig` + `Grant.psk` minimal adoption,
+  QEMU-verified). Sema markers + S2 remain (Phase VIII).
+- stage3-l2 published 2026-12-10: GitHub prerelease
+  `stage3-l2-0.16.0-dev.62-4d4f21fab` in `unsafezig/Vainolang`
+  (tarball + binary SHA256 recorded in Zinux `docs/VAINOLANG_PIN.md`;
+  repo now public, fetch needs no token).
 
 ### V6.6 Exit gate (unchanged, Zinux §6)
 
@@ -560,6 +576,8 @@ Väinölang and Phase A continues on the new toolchain.
 - [x] P1b 4+2 green, validated on stage3-p1b (V6.5, 2026-11-30)
 - [x] P1b published as prerelease (V6.1 follow-up, 2026-12-01)
 - [x] M4 specified + tested (V6.5)
+- [x] L2 merged; stage3-l2 published + consumer-QEMU green (2026-12-10)
+- [x] S1 library landed + adopted by Zinux (2026-12-10; Sema markers next)
 - [ ] Exit gate → `.zigversion` flip on `main` (V6.6)
 
 ## M2a — complete 2026-10-15 (`exp/vaara`: `cb2d2c92` + `c9693cbf` + `a20dca9f`)
