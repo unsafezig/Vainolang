@@ -1,5 +1,11 @@
 // backend=llvm
 // target=native
+//
+// ENFORCEMENT NOTE (Phase VIII S1): the Sema copy gate fires FIRST here.
+// Passing `s` by value into `print` materializes a Secret-typed store during
+// call analysis, before the callee body (and its `isVainoSecret` guard) is
+// reached. The `lib/std` guards remain as defense-in-depth for flows Sema
+// never stores (e.g. comptime). Either way compilation fails deterministically.
 const std = @import("std");
 
 const FakeSecret = struct {
@@ -19,15 +25,9 @@ export fn entry() void {
 
 // error
 //
-// ENFORCEMENT NOTE (Phase VIII S1): the Sema copy gate fires FIRST here.
-// Passing `s` by value into `print` materializes a Secret-typed store during
-// call analysis, before the callee body (and its `isVainoSecret` guard) is
-// reached. The `lib/std` guards remain as defense-in-depth for flows Sema
-// never stores (e.g. comptime). Either way compilation fails deterministically.
-//
 // /?/: error: Vainolang: Secret values must not be copied implicitly; use copySecret/moveSecret, or reveal() inside an explicit scope.
 //             'f' => return value.format(w),
-//                                   ^/?/
+//                       ^/?/
 // referenced by:
 //     print/?/
 //     print/?/
