@@ -15,16 +15,16 @@ export fn entry() void {
     var s = make();
     _ = &s;
     var buf: [64]u8 = undefined;
-    _ = std.json.stringify(s, .{}, std.io.fixedBufferStream(&buf).writer());
+    var w: std.Io.Writer = .fixed(&buf);
+    std.json.Stringify.value(s, .{}, &w) catch unreachable;
 }
 
 // error
 //
 // /?/: error: Vainolang: Secret values must not be formatted, logged, or serialized; use reveal() inside an explicit scope.
 //     /?/ @compileError("Vainolang: Secret values must not be formatted, logged, or serialized; use reveal() inside an explicit scope.");
-//     ^/?/
+//                                   ^/?/
 // referenced by:
-//     write/?/
-//     /?/
-//     entry: /?/:18:9
+//     value/?/
+//     entry: /?/:19:29
 //     /?/ to see all references

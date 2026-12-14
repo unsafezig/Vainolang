@@ -21,9 +21,8 @@ export fn entry() void {
 //
 // /?/: error: Vainolang: Secret values must not be formatted, logged, or serialized; use reveal() inside an explicit scope.
 //     /?/ @compileError("Vainolang: Secret values must not be formatted, logged, or serialized; use reveal() inside an explicit scope.");
-//     ^/?/
+//                                   ^/?/
 // referenced by:
-//     printValue/?/
-//     /?/
-//     entry: /?/:17:5
+//     print/?/
+//     print/?/
 //     /?/ to see all references
