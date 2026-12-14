@@ -26,8 +26,8 @@ export fn entry() void {
 // error
 //
 // /?/: error: Vainolang: Secret values must not be copied implicitly; use copySecret/moveSecret, or reveal() inside an explicit scope.
-//             'f' => return value.format(w),
-//                       ^/?/
+// /?/return value.format(w),
+//                                   ^/?/
 // referenced by:
 //     print/?/
 //     print/?/

@@ -21,9 +21,9 @@ export fn entry() void {
 
 // error
 //
-// :13:15: error: Vainolang: Secret values must not be copied implicitly; use copySecret/moveSecret, or reveal() inside an explicit scope.
-//     var y = s;
-//     ^~~~~~~~~
+// :13:5: error: Vainolang: Secret values must not be copied implicitly; use copySecret/moveSecret, or reveal() inside an explicit scope.
+// /?/var y = s;
+//    ^/?/
 // referenced by:
 //     entry: /?/:10:1
 //     root: /?/start.zig:13:22

@@ -27,8 +27,8 @@ export fn entry() void {
 // error
 //
 // /?/: error: Vainolang: Secret values must not be copied implicitly; use copySecret/moveSecret, or reveal() inside an explicit scope.
-//                 return v.jsonStringify(self);
-//                        ^/?/
+// /?/return v.jsonStringify(self);
+//                       ^/?/
 // referenced by:
 //     value/?/
 //     entry: /?/:19:29
