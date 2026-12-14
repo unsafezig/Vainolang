@@ -578,6 +578,7 @@ Väinölang and Phase A continues on the new toolchain.
 - [x] M4 specified + tested (V6.5)
 - [x] L2 merged; stage3-l2 published + consumer-QEMU green (2026-12-10)
 - [x] S1 library landed + adopted by Zinux (2026-12-10; Sema markers next)
+- [x] S1 markers + S2 `@registerZeroizer` enforced on `exp/s1-markers`, stage3-s1s2 built + validated (2026-12-14; V-4; main merge + Zinux handover pending owner decision)
 - [ ] Exit gate → `.zigversion` flip on `main` (V6.6)
 
 ## M2a — complete 2026-10-15 (`exp/vaara`: `cb2d2c92` + `c9693cbf` + `a20dca9f`)

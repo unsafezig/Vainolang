@@ -155,16 +155,38 @@ closes the "cannot read key bytes" acceptance; S4 is non-blocking.
   capability principle (operate ≠ read); constant-time is never assumed from
   language choice; S1 library half landed (`lib/vaino/secret.zig`, 2026-12-10,
   adopted by Zinux byte-for-byte + `Grant.psk` minimal adoption, QEMU-verified).
-- **Proposed:** S1 Sema markers — no-format/no-serialize + no-implicit-copy
-  (NEXT, consumer-requested 2026-12-10: makes `Secret` adoption clean);
-  registered panic-path zeroization (S2); capability crypto-op typing (S3);
-  best-effort constant-time marker (S4).
-- **Open:** exact Sema copy/store hook for no-implicit-copy (B2); exact
-  zeroization ordering vs. `defer`/panic rules; the S4 spelling.
+- **Proposed:** capability crypto-op typing (S3); best-effort constant-time
+  marker (S4).
+- **Open:** by-value call arguments (not covered by the store funnel —
+  passing a `Secret` by value is currently silent; Zinux passes by pointer
+  everywhere, so no in-tree case); struct-literal field init with a live
+  `Secret` value (flagged at materialization, which is correct but the
+  message points at the store); `@memcpy` exfiltration (needs taint
+  analysis, explicitly deferred); the S4 spelling; exact zeroization
+  ordering vs. `defer`/panic rules beyond the LIFO contract.
 - **Decided (B1, 2026-12-10):** marker = `__vaino_secret` decl, `@hasDecl`
   detection; format guard in `lib/std/Io/Writer.zig::printValue`,
   serialize guard in `lib/std/json/Stringify.zig`, copy gate in
   `src/Sema.zig`.
+- **Landed (B2, 2026-12-14, branch `exp/s1-markers`, stage3-s1s2
+  `0.16.0-dev.69+3be526b1a`):** all three S1 gates enforced + S2
+  `@registerZeroizer` (see S2 verdict above). Validated: 5 new
+  compile-error tests green, `lainaa`/`luovuta`/`vaara`/`p1_`/`defer`
+  suites green, FULL `test-cases` exit 0 (genuine: 12k+ fresh artifacts;
+  wrong-column probe fails), `lib/vaino` 5/5 host tests green, S2 runtime
+  proof (`WIPE-PROOF before=2640 after=0`, exit 42). Recorded as `V-4` in
+  `LANGUAGE.md` §7. Semantics learned in implementation: (1) the Sema copy
+  gate fires before callee-body lib guards for by-value flows, so the
+  format/serialize tests assert the copy error (lib guards are
+  defense-in-depth); (2) the gate lives in the universal `storePtr2`
+  funnel because `const`-inits construct directly into their alloc and never
+  emit a store node of their own; (3) `const` bindings materialize lazily —
+  a dead `const y = s` trips nothing (correct: no duplication), any
+  materializing use trips the gate; (4) S2 needs `lainaa_marker_guard`
+  around panic-site lowering so moved-from storage still gets wiped
+  (fail-secure); (5) new builtins must be added to the exhaustive
+  `AstRlAnnotate` switch (only other exhaustive `BuiltinFn.Tag` switch;
+  AstGen/Zcu switches have `else` arms).
 - **Deferred:** secret-taint analysis, compiler constant-time guarantee,
   hardware key storage (Zinux responsibility), secure-boot chain (Zinux
   QUANTUM_SECURITY Step 7).
