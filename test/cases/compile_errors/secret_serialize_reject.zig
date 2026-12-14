@@ -21,9 +21,14 @@ export fn entry() void {
 
 // error
 //
-// /?/: error: Vainolang: Secret values must not be formatted, logged, or serialized; use reveal() inside an explicit scope.
-//     /?/ @compileError("Vainolang: Secret values must not be formatted, logged, or serialized; use reveal() inside an explicit scope.");
-//                                   ^/?/
+// ENFORCEMENT NOTE (Phase VIII S1): same gate precedence as
+// secret_format_reject — the Sema copy gate fires during receiver evaluation
+// before the callee-body `isVainoSecret` guard is reached. The `entry:`
+// frame below pins the user call site (col 29 = the call paren).
+//
+// /?/: error: Vainolang: Secret values must not be copied implicitly; use copySecret/moveSecret, or reveal() inside an explicit scope.
+//                 return v.jsonStringify(self);
+//                       ^/?/
 // referenced by:
 //     value/?/
 //     entry: /?/:19:29
