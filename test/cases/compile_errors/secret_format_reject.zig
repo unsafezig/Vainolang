@@ -6,6 +6,8 @@
 // call analysis, before the callee body (and its `isVainoSecret` guard) is
 // reached. The `lib/std` guards remain as defense-in-depth for flows Sema
 // never stores (e.g. comptime). Either way compilation fails deterministically.
+// The harness renders errors as location+message only (no source echo,
+// carets, or reference traces), so this asserts the exact message.
 const std = @import("std");
 
 const FakeSecret = struct {
@@ -26,9 +28,3 @@ export fn entry() void {
 // error
 //
 // /?/: error: Vainolang: Secret values must not be copied implicitly; use copySecret/moveSecret, or reveal() inside an explicit scope.
-// /?/return value.format(w),
-//                                   ^/?/
-// referenced by:
-//     print/?/
-//     print/?/
-//     /?/ to see all references
