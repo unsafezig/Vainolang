@@ -936,6 +936,11 @@ fn s2EmitZeroizers(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!
         // Fresh owner lowering in the panic scope: sound by construction (the
         // live scope resolves the live binding; domination holds for
         // descendants). The cleanup ref was validated at registration.
+        // The marker guard skips lainaa use-checks while lowering: the
+        // zeroizer must fire even for moved-from storage (fail-secure —
+        // stale key bits are still wiped on the dying path).
+        astgen.lainaa_marker_guard += 1;
+        defer astgen.lainaa_marker_guard -= 1;
         const ptr = try genLainaaUnchecked(gz, scope, .{ .rl = .none, .ctx = .none }, node, reg.owner_node);
         try s2EmitCall(gz, scope, node, reg.cleanup_ref, ptr);
     }

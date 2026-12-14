@@ -4809,8 +4809,13 @@ pub fn addDeclaredHereNote(sema: *Sema, parent: *Zcu.ErrorMsg, decl_ty: Type) !v
 /// `__vaino_secret` marker decl) is a compile error, unless the stored value
 /// is a call result (construction such as `Secret(T).init(...)`, or a function
 /// returning `Secret`, which is a transfer rather than a silent duplication).
-/// Wire into user-facing store paths only (decl init, assignment).
-/// `return` stores are exempt (transfer out, like `return luovuta x`).
+/// Wired into the universal store funnel `storePtr2` so every materialized
+/// store is covered: decl init (`var`/`const`, inferred or explicit — const
+/// inits construct directly into the alloc and never emit a store node of
+/// their own), assignment, inferred-alloc peer replay, and field stores.
+/// `return` stores (`.ret_ptr`) are exempt (transfer out, like
+/// `return luovuta x`). Comptime stores are not exempt: a comptime-duplicated
+/// key can end up embedded in the binary.
 fn s1CheckNoSecretCopy(
     sema: *Sema,
     block: *Block,
@@ -4877,10 +4882,10 @@ fn storeToInferredAlloc(
     operand: Air.Inst.Ref,
     inferred_alloc: *InferredAlloc,
 ) CompileError!void {
-    // Väinölang Phase VIII S1: reject implicit `Secret` copies on decl init.
-    try sema.s1CheckNoSecretCopy(block, src, operand);
     // Create a store instruction as a placeholder.  This will be replaced by a
     // proper store sequence once we know the stored type.
+    // (Väinölang S1: the Secret copy gate lives in `storePtr2`, the universal
+    // funnel — including the peer replay below — not here.)
     const dummy_store = try block.addBinOp(.store, ptr, operand);
     try sema.checkComptimeKnownStore(block, dummy_store, src);
     // Add the stored instruction to the set we will use to resolve peer types
@@ -4959,11 +4964,8 @@ fn zirStoreNode(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!v
 
     const ptr_src = block.src(.{ .node_offset_store_ptr = inst_data.src_node });
     const operand_src = block.src(.{ .node_offset_store_operand = inst_data.src_node });
-    // Väinölang Phase VIII S1: reject implicit `Secret` copies on assignment.
-    // `return` stores are exempt (transfer out, like `return luovuta x`).
-    if (!is_ret) {
-        try sema.s1CheckNoSecretCopy(block, operand_src, operand);
-    }
+    // (Väinölang S1: the Secret copy gate lives in `storePtr2`, the universal
+    // funnel — including return-exempt `.ret_ptr` handling — not here.)
     const air_tag: Air.Inst.Tag = if (is_ret)
         .ret_ptr
     else if (block.wantSafety())
@@ -29569,6 +29571,14 @@ fn storePtr2(
         else => |e| return e,
     };
     const maybe_operand_val = sema.resolveValue(operand);
+
+    // Väinölang Phase VIII S1: no-implicit-copy gate for `Secret(T)` (see
+    // `s1CheckNoSecretCopy`). This is the universal store funnel: decl init,
+    // assignment, inferred-alloc peer replay, and field stores all pass
+    // through here. `.ret_ptr` (return) is a transfer, not a duplication.
+    if (!is_ret) {
+        try sema.s1CheckNoSecretCopy(block, operand_src, operand);
+    }
 
     const comptime_only = switch (elem_ty.classify(zcu)) {
         .no_possible_value => unreachable, // the coercion should have failed
